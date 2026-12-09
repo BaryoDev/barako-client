@@ -402,6 +402,81 @@ describe("passkey registration and management", () => {
   });
 });
 
+describe("administrator passkey calls", () => {
+  const USER = "11111111-2222-3333-4444-555555555555";
+  const row = (id: string, tenant: string) => ({ id, name: id, tenant, createdAt: "now", lastUsedAt: null, transports: ["usb"] });
+
+  it("lists a user's passkeys in every tenant, with the tenant header", async () => {
+    const page = { page: 1, pageSize: 100, totalItems: 2, totalPages: 1, hasNextPage: false, hasPreviousPage: false };
+    const f = mockFetch([{ body: { ...page, items: [row("a", "acme"), row("b", "beta")] } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt", tenant: "acme" });
+    const list = await cms.users.listPasskeys(USER);
+    expect(list.map((p) => p.tenant)).toEqual(["acme", "beta"]);
+    expect(f.calls[0].url).toBe(`${BASE}/api/users/${USER}/passkeys?page=1&pageSize=100`);
+    expect(f.calls[0].init.method).toBe("GET");
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("reads every page of the list", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => row(`p${i}`, "acme"));
+    const base = { page: 1, pageSize: 100, totalItems: 101, totalPages: 2, hasPreviousPage: false };
+    const f = mockFetch([
+      { body: { ...base, items: full, hasNextPage: true } },
+      { body: { ...base, page: 2, items: [row("last", "beta")], hasNextPage: false } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    expect(await cms.users.listPasskeys(USER)).toHaveLength(101);
+    expect(f.calls[1].url).toBe(`${BASE}/api/users/${USER}/passkeys?page=2&pageSize=100`);
+  });
+
+  it("removes one with DELETE, both ids encoded, the reason in the body and the tenant header", async () => {
+    const f = mockFetch([{ status: 204 }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt", tenant: "acme" });
+    await cms.users.removePasskey("u/1", "p 2", "lost phone");
+    expect(f.calls[0].url).toBe(`${BASE}/api/users/u%2F1/passkeys/p%202`);
+    expect(f.calls[0].init.method).toBe("DELETE");
+    expect(sent(f.calls[0].init)).toEqual({ reason: "lost phone" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("removes all and returns the count, also when it is zero", async () => {
+    const f = mockFetch([{ body: { removed: 3 } }, { body: { removed: 0 } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt", tenant: "acme" });
+    expect(await cms.users.removePasskeys(USER, "lost phone")).toEqual({ removed: 3 });
+    expect(f.calls[0].url).toBe(`${BASE}/api/users/${USER}/passkeys`);
+    expect(f.calls[0].init.method).toBe("DELETE");
+    expect(sent(f.calls[0].init)).toEqual({ reason: "lost phone" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(await cms.users.removePasskeys(USER, "again")).toEqual({ removed: 0 });
+  });
+
+  it("refuses a blank reason or an empty id before any request", async () => {
+    const f = mockFetch([{ status: 204 }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    for (const bad of ["", "  "]) {
+      await expect(cms.users.removePasskey(USER, "p1", bad)).rejects.toThrow(/reason is required/);
+      await expect(cms.users.removePasskeys(USER, bad)).rejects.toThrow(/reason is required/);
+    }
+    await expect(cms.users.listPasskeys("")).rejects.toThrow(/path segment/);
+    await expect(cms.users.removePasskey(USER, "..", "r")).rejects.toThrow(/path segment/);
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("maps a refused call to a BarakoError (403, 404, 400)", async () => {
+    const f = mockFetch([
+      { status: 403, body: { message: "Only a SuperAdmin can change a platform user." } },
+      { status: 404, body: {} },
+      { status: 400, body: { message: "Remove your own passkeys at /api/auth/passkeys." } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await expect(cms.users.listPasskeys(USER)).rejects.toMatchObject({ status: 403, isForbidden: true });
+    await expect(cms.users.removePasskey(USER, "p1", "r")).rejects.toMatchObject({ status: 404, isNotFound: true });
+    const err = await cms.users.removePasskeys(USER, "r").catch((e) => e);
+    expect(err).toBeInstanceOf(BarakoError);
+    expect(err.status).toBe(400);
+  });
+});
+
 describe("passkey as a second factor", () => {
   it("starts with the challenge token and the tenant header", async () => {
     const f = mockFetch([{ body: { options: { challenge: "Y2g", allowCredentials: [] }, expiresAt: "later" } }]);
