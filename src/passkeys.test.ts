@@ -1,0 +1,472 @@
+import { afterEach, describe, it, expect, vi } from "vitest";
+import {
+  assertionToJson,
+  base64UrlToBuffer,
+  bufferToBase64Url,
+  createClient,
+  createPasskey,
+  getPasskey,
+  memoryStore,
+  passkeysAvailable,
+  registrationToJson,
+  toCreationOptions,
+  toRequestOptions,
+  BarakoError,
+} from "./index";
+
+const BASE = "https://cms.test/barakocms-api";
+
+function mockFetch(responses: Array<{ status?: number; body?: unknown }>) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  let i = 0;
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const r = responses[Math.min(i, responses.length - 1)];
+    i++;
+    const status = r.status ?? 200;
+    const payload = r.body !== undefined ? JSON.stringify(r.body) : "";
+    return new Response(status === 204 || payload === "" ? null : payload, { status });
+  }) as unknown as typeof fetch;
+  return Object.assign(fn, { calls });
+}
+
+const hdr = (init: RequestInit, name: string) => (init.headers as Record<string, string>)?.[name];
+const sent = (init: RequestInit) => JSON.parse(String(init.body));
+const tokens = { token: "t1", expiry: "", refreshToken: "r1", refreshTokenExpiry: "" };
+const cred = { id: "abc", rawId: "abc", type: "public-key" as const, response: { clientDataJSON: "x", authenticatorData: "y", signature: "z" }, clientExtensionResults: {} };
+
+// --- magic link, methods, step-up ------------------------------------------
+
+describe("sign-in methods and magic links", () => {
+  it("lists the methods with the tenant header", async () => {
+    const f = mockFetch([{ body: { methods: ["password", "magic-link", "passkey"] } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    expect(await cms.auth.methods("acme")).toEqual({ methods: ["password", "magic-link", "passkey"] });
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/methods`);
+    expect(f.calls[0].init.method).toBe("GET");
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("requests a link: POST, email in the body, tenant header, nothing stored", async () => {
+    const f = mockFetch([{ body: { message: "If that email is registered, a sign-in link has been sent." } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const res = await cms.auth.requestMagicLink("a@b.test", "acme");
+    expect(res.message).toMatch(/sign-in link/);
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/magic-link/request`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ email: "a@b.test" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({});
+  });
+
+  it("maps a tenant that refuses links to a 403 BarakoError", async () => {
+    const f = mockFetch([{ status: 403, body: { message: "This tenant does not allow magic-link sign-in." } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    const err = await cms.auth.requestMagicLink("a@b.test").catch((e) => e);
+    expect(err).toBeInstanceOf(BarakoError);
+    expect(err.status).toBe(403);
+    expect(err.message).toMatch(/does not allow magic-link/);
+  });
+
+  it("confirms a link and stores the tokens", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await cms.auth.confirmMagicLink("id.secret", "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/magic-link/confirm`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ token: "id.secret" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+    expect(cms.auth.isAuthenticated).toBe(true);
+  });
+
+  it("returns the MFA challenge from a link and stores nothing", async () => {
+    const challenge = { requiresMfa: true, mfaChallengeToken: "c", mfaMethods: ["totp", "passkey"], token: "", refreshToken: "" };
+    const f = mockFetch([{ body: challenge }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const res = await cms.auth.confirmMagicLink("id.secret");
+    expect(res.requiresMfa).toBe(true);
+    expect(res.mfaChallengeToken).toBe("c");
+    expect(res.mfaMethods).toEqual(["totp", "passkey"]);
+    expect(store.get()).toEqual({});
+  });
+
+  it("maps a bad link to a 400 and does not refresh", async () => {
+    const f = mockFetch([{ status: 400, body: { message: "Invalid or expired link." } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    await expect(cms.auth.confirmMagicLink("nope")).rejects.toMatchObject({ status: 400, message: "Invalid or expired link." });
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it("trades an MFA code for a step-up token", async () => {
+    const f = mockFetch([{ body: { stepUpToken: "s", expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    expect(await cms.auth.stepUp("123456")).toEqual({ stepUpToken: "s", expiresAt: "later" });
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/mfa/step-up`);
+    expect(sent(f.calls[0].init)).toEqual({ code: "123456" });
+    expect(hdr(f.calls[0].init, "Authorization")).toBe("Bearer jwt");
+  });
+});
+
+// --- passkeys ---------------------------------------------------------------
+
+describe("passkey sign-in", () => {
+  it("starts with POST, no body, the tenant header and no token", async () => {
+    const f = mockFetch([{ body: { options: { challenge: "Y2g" }, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    const res = await cms.passkeys.signInStart("acme");
+    expect(res.options.challenge).toBe("Y2g");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/sign-in/start`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(f.calls[0].init.body).toBeUndefined();
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("finishes with the credential and stores the tokens", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await cms.passkeys.signInFinish(cred, "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/sign-in/finish`);
+    expect(sent(f.calls[0].init)).toEqual({ credential: cred });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+  });
+
+  it("returns the MFA challenge, totp only, and stores nothing", async () => {
+    const f = mockFetch([{ body: { requiresMfa: true, mfaChallengeToken: "c", mfaMethods: ["totp"], token: "", refreshToken: "" } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const res = await cms.passkeys.signInFinish(cred);
+    expect(res).toMatchObject({ requiresMfa: true, mfaChallengeToken: "c", mfaMethods: ["totp"] });
+    expect(store.get()).toEqual({});
+  });
+
+  it("maps a refused passkey to 400 and a tenant that does not allow passkeys to 403", async () => {
+    const f = mockFetch([
+      { status: 400, body: { message: "The passkey could not be verified." } },
+      { status: 403, body: { message: "This tenant does not allow passkey sign-in." } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    await expect(cms.passkeys.signInFinish(cred)).rejects.toMatchObject({ status: 400, isValidation: true });
+    await expect(cms.passkeys.signInStart()).rejects.toMatchObject({ status: 403, isForbidden: true });
+  });
+});
+
+describe("passkey registration and management", () => {
+  it("starts with the password in the body", async () => {
+    const f = mockFetch([{ body: { options: { challenge: "Y2g", user: { id: "dQ" } }, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await cms.passkeys.registerStart({ currentPassword: "pw" });
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/register/start`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ currentPassword: "pw" });
+    expect(hdr(f.calls[0].init, "Authorization")).toBe("Bearer jwt");
+    expect(hdr(f.calls[0].init, "X-Step-Up")).toBeUndefined();
+  });
+
+  it("starts with a step-up token in X-Step-Up and no password", async () => {
+    const f = mockFetch([{ body: { options: {}, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await cms.passkeys.registerStart({ stepUp: "s" });
+    expect(hdr(f.calls[0].init, "X-Step-Up")).toBe("s");
+    expect(sent(f.calls[0].init)).toEqual({});
+  });
+
+  it("starts with no proof for an account that signed in a moment ago", async () => {
+    const f = mockFetch([{ body: { options: {}, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await cms.passkeys.registerStart();
+    expect(sent(f.calls[0].init)).toEqual({});
+  });
+
+  it("uses the tenant from the token claim", async () => {
+    const claims = btoa(JSON.stringify({ tenant: "acme" })).replace(/=+$/, "");
+    const f = mockFetch([{ body: { options: {}, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: `h.${claims}.s` });
+    await cms.passkeys.registerStart();
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("finishes with a name and the credential, and returns the passkey", async () => {
+    const passkey = { id: "p1", name: "work laptop", createdAt: "now", lastUsedAt: null, transports: ["internal"] };
+    const f = mockFetch([{ status: 201, body: passkey }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    const reg = { ...cred, response: { clientDataJSON: "x", attestationObject: "y" } };
+    expect(await cms.passkeys.registerFinish("work laptop", reg)).toEqual(passkey);
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/register/finish`);
+    expect(sent(f.calls[0].init)).toEqual({ name: "work laptop", credential: reg });
+  });
+
+  it("lists every page", async () => {
+    const item = (id: string) => ({ id, name: id, createdAt: "", lastUsedAt: null, transports: [] });
+    const f = mockFetch([
+      { body: { items: [item("a")], page: 1, pageSize: 100, totalItems: 2, totalPages: 1, hasNextPage: false, hasPreviousPage: false } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    expect(await cms.passkeys.list()).toHaveLength(1);
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys?page=1&pageSize=100`);
+    expect(f.calls[0].init.method).toBe("GET");
+  });
+
+  it("removes with DELETE, the id encoded, and the proof", async () => {
+    const f = mockFetch([{ status: 204 }, { status: 204 }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await cms.passkeys.remove("p/1", { currentPassword: "pw" });
+    await cms.passkeys.remove("p2", { stepUp: "s" });
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/p%2F1`);
+    expect(f.calls[0].init.method).toBe("DELETE");
+    expect(sent(f.calls[0].init)).toEqual({ currentPassword: "pw" });
+    expect(f.calls[1].init.body).toBeUndefined();
+    expect(hdr(f.calls[1].init, "X-Step-Up")).toBe("s");
+  });
+
+  it("refuses an empty or dot id before any request", async () => {
+    const f = mockFetch([{ status: 204 }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    for (const bad of ["", ".", ".."]) await expect(cms.passkeys.remove(bad)).rejects.toThrow(/path segment/);
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("maps 403 (proof), 404 (not yours) and 409 (limit) to a BarakoError", async () => {
+    const f = mockFetch([
+      { status: 403, body: { message: "Enter your current password." } },
+      { status: 404, body: {} },
+      { status: 409, body: { message: "A user can hold 20 passkeys. Delete one first." } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    await expect(cms.passkeys.registerStart()).rejects.toMatchObject({ status: 403 });
+    await expect(cms.passkeys.remove("p1")).rejects.toMatchObject({ status: 404, isNotFound: true });
+    await expect(cms.passkeys.registerFinish("x", cred as never)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("refreshes once on a 401 and retries, like other signed-in calls", async () => {
+    const f = mockFetch([
+      { status: 401, body: {} },
+      { body: { token: "t2", expiry: "", refreshToken: "r2", refreshTokenExpiry: "" } },
+      { body: { options: {}, expiresAt: "later" } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt", refreshToken: "r1" });
+    await cms.passkeys.registerStart({ currentPassword: "pw" });
+    expect(f.calls.map((c) => c.url)).toEqual([
+      `${BASE}/api/auth/passkeys/register/start`,
+      `${BASE}/api/auth/refresh`,
+      `${BASE}/api/auth/passkeys/register/start`,
+    ]);
+    expect(hdr(f.calls[2].init, "Authorization")).toBe("Bearer t2");
+    expect(sent(f.calls[2].init)).toEqual({ currentPassword: "pw" });
+  });
+});
+
+describe("passkey as a second factor", () => {
+  it("starts with the challenge token and the tenant header", async () => {
+    const f = mockFetch([{ body: { options: { challenge: "Y2g", allowCredentials: [] }, expiresAt: "later" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    await cms.passkeys.mfaStart("chal", "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/mfa/passkey/start`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ challengeToken: "chal" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+  });
+
+  it("finishes with the same token and the credential, and stores the tokens", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await cms.passkeys.mfaFinish("chal", cred, "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/mfa/passkey/finish`);
+    expect(sent(f.calls[0].init)).toEqual({ challengeToken: "chal", credential: cred });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+  });
+
+  it("maps a refused challenge to 400 and stores nothing", async () => {
+    const f = mockFetch([{ status: 400, body: { message: "The passkey could not be verified." } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await expect(cms.passkeys.mfaFinish("chal", cred)).rejects.toMatchObject({ status: 400 });
+    expect(store.get()).toEqual({});
+  });
+
+  it("refuses to send a challenge token over plain http to a remote host", async () => {
+    const f = mockFetch([{ body: {} }]);
+    const cms = createClient({ baseUrl: "http://cms.test", fetch: f });
+    await expect(cms.passkeys.mfaStart("chal")).rejects.toThrow(/http/i);
+    expect(f.calls).toHaveLength(0);
+  });
+});
+
+// --- WebAuthn glue ----------------------------------------------------------
+
+const bytes = (b: ArrayBuffer) => Array.from(new Uint8Array(b));
+
+describe("base64url", () => {
+  it("round trips every byte value", () => {
+    const all = new Uint8Array(256).map((_, i) => i);
+    const text = bufferToBase64Url(all);
+    expect(bytes(base64UrlToBuffer(text))).toEqual(Array.from(all));
+  });
+
+  it("uses the URL-safe alphabet and no padding", () => {
+    // 0xfb 0xff 0xfe is "+//+" in standard base64.
+    expect(bufferToBase64Url(new Uint8Array([0xfb, 0xff, 0xfe]))).toBe("-__-");
+    expect(bufferToBase64Url(new Uint8Array([1]))).toBe("AQ");
+    expect(bufferToBase64Url(new Uint8Array([1, 2]))).toBe("AQI");
+    expect(bufferToBase64Url(new Uint8Array([]))).toBe("");
+  });
+
+  it("decodes with or without padding", () => {
+    expect(bytes(base64UrlToBuffer("AQ"))).toEqual([1]);
+    expect(bytes(base64UrlToBuffer("AQ=="))).toEqual([1]);
+    expect(bytes(base64UrlToBuffer("AQI"))).toEqual([1, 2]);
+    expect(bytes(base64UrlToBuffer("AQI="))).toEqual([1, 2]);
+    expect(bytes(base64UrlToBuffer("-__-"))).toEqual([0xfb, 0xff, 0xfe]);
+    expect(bytes(base64UrlToBuffer(""))).toEqual([]);
+  });
+
+  it("rejects standard-alphabet characters and an impossible length", () => {
+    expect(() => base64UrlToBuffer("a+b/")).toThrow(/base64url/);
+    expect(() => base64UrlToBuffer("a b")).toThrow(/base64url/);
+    expect(() => base64UrlToBuffer("A")).toThrow(/base64url/);
+  });
+
+  it("encodes a view at its own offset and a large buffer", () => {
+    const backing = new Uint8Array([9, 9, 1, 2, 9]);
+    expect(bufferToBase64Url(backing.subarray(2, 4))).toBe("AQI");
+    const big = new Uint8Array(100_000).fill(7);
+    expect(bytes(base64UrlToBuffer(bufferToBase64Url(big)))).toEqual(Array.from(big));
+  });
+});
+
+describe("options to browser types", () => {
+  it("decodes the creation options and leaves the rest alone", () => {
+    const out = toCreationOptions({
+      rp: { id: "cms.test", name: "Cms" },
+      user: { id: "AQI", name: "ann", displayName: "Ann" },
+      challenge: "-__-",
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      excludeCredentials: [{ id: "AQ", type: "public-key", transports: ["internal"] }],
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      attestation: "none",
+    });
+    expect(bytes(out.challenge as ArrayBuffer)).toEqual([0xfb, 0xff, 0xfe]);
+    expect(bytes(out.user.id as ArrayBuffer)).toEqual([1, 2]);
+    expect(out.user.name).toBe("ann");
+    expect(out.rp).toEqual({ id: "cms.test", name: "Cms" });
+    expect(bytes(out.excludeCredentials![0].id as ArrayBuffer)).toEqual([1]);
+    expect(out.excludeCredentials![0].transports).toEqual(["internal"]);
+    expect(out.authenticatorSelection).toEqual({ residentKey: "required", userVerification: "required" });
+    expect(out.attestation).toBe("none");
+  });
+
+  it("decodes the request options, with and without allowCredentials", () => {
+    const open = toRequestOptions({ challenge: "AQ", rpId: "cms.test", userVerification: "required" });
+    expect(bytes(open.challenge as ArrayBuffer)).toEqual([1]);
+    expect("allowCredentials" in open).toBe(false);
+    const own = toRequestOptions({ challenge: "AQ", allowCredentials: [{ id: "AQI", type: "public-key" }] });
+    expect(bytes(own.allowCredentials![0].id as ArrayBuffer)).toEqual([1, 2]);
+  });
+});
+
+function fakeCredential(response: object, extra: object = {}) {
+  return {
+    id: "AQI",
+    rawId: new Uint8Array([1, 2]).buffer,
+    type: "public-key",
+    response,
+    getClientExtensionResults: () => ({}),
+    ...extra,
+  } as unknown as PublicKeyCredential;
+}
+
+describe("credential to JSON", () => {
+  it("writes a registration the way the server reads it", () => {
+    const json = registrationToJson(
+      fakeCredential(
+        {
+          clientDataJSON: new Uint8Array([3]).buffer,
+          attestationObject: new Uint8Array([4, 5]).buffer,
+          getTransports: () => ["internal", "hybrid"],
+        },
+        { authenticatorAttachment: "platform" },
+      ),
+    );
+    expect(json).toEqual({
+      id: "AQI",
+      rawId: "AQI",
+      type: "public-key",
+      authenticatorAttachment: "platform",
+      response: { clientDataJSON: "Aw", attestationObject: "BAU", transports: ["internal", "hybrid"] },
+      clientExtensionResults: {},
+    });
+  });
+
+  it("leaves transports out when the browser has none to give", () => {
+    const json = registrationToJson(
+      fakeCredential({ clientDataJSON: new Uint8Array([3]).buffer, attestationObject: new Uint8Array([4]).buffer }),
+    );
+    expect(json.response).toEqual({ clientDataJSON: "Aw", attestationObject: "BA" });
+    expect("authenticatorAttachment" in json).toBe(false);
+  });
+
+  it("writes an assertion, and omits a null user handle", () => {
+    const base = {
+      clientDataJSON: new Uint8Array([3]).buffer,
+      authenticatorData: new Uint8Array([4]).buffer,
+      signature: new Uint8Array([0xfb, 0xff, 0xfe]).buffer,
+    };
+    const withHandle = assertionToJson(fakeCredential({ ...base, userHandle: new Uint8Array([9]).buffer }));
+    expect(withHandle.response).toEqual({ clientDataJSON: "Aw", authenticatorData: "BA", signature: "-__-", userHandle: "CQ" });
+    const without = assertionToJson(fakeCredential({ ...base, userHandle: null }));
+    expect("userHandle" in without.response).toBe(false);
+  });
+});
+
+describe("running the ceremony", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("says so, in Node, when WebAuthn is not available", async () => {
+    expect(passkeysAvailable()).toBe(false);
+    await expect(createPasskey({} as never)).rejects.toThrow(/WebAuthn is not available/);
+    await expect(getPasskey({ challenge: "AQ" })).rejects.toThrow(/WebAuthn is not available/);
+  });
+
+  it("passes decoded options to navigator.credentials and returns JSON", async () => {
+    const create = vi.fn(async () =>
+      fakeCredential({ clientDataJSON: new Uint8Array([3]).buffer, attestationObject: new Uint8Array([4]).buffer }),
+    );
+    const get = vi.fn(async () =>
+      fakeCredential({
+        clientDataJSON: new Uint8Array([3]).buffer,
+        authenticatorData: new Uint8Array([4]).buffer,
+        signature: new Uint8Array([5]).buffer,
+        userHandle: null,
+      }),
+    );
+    vi.stubGlobal("navigator", { credentials: { create, get } });
+    vi.stubGlobal("PublicKeyCredential", class {});
+    expect(passkeysAvailable()).toBe(true);
+
+    const made = await createPasskey({
+      rp: { name: "Cms" },
+      user: { id: "AQ", name: "a", displayName: "A" },
+      challenge: "AQI",
+      pubKeyCredParams: [],
+    });
+    expect(made.response.attestationObject).toBe("BA");
+    const arg = (create.mock.calls[0] as unknown[])[0] as { publicKey: PublicKeyCredentialCreationOptions };
+    expect(bytes(arg.publicKey.challenge as ArrayBuffer)).toEqual([1, 2]);
+
+    const got = await getPasskey({ challenge: "AQ" });
+    expect(got.response.signature).toBe("BQ");
+  });
+
+  it("says so when the browser returns nothing", async () => {
+    vi.stubGlobal("navigator", { credentials: { create: async () => null, get: async () => null } });
+    vi.stubGlobal("PublicKeyCredential", class {});
+    await expect(getPasskey({ challenge: "AQ" })).rejects.toThrow(/no credential/);
+  });
+});

@@ -68,7 +68,7 @@ await cms.me.switch("acme"); // swap to another tenant you belong to
 
 ## API
 
-`createClient(config)` returns a client with five resources, and `cms.resources`, a table for generic calls.
+`createClient(config)` returns a client with the resources below, and `cms.resources`, a table for generic calls.
 
 ```ts
 // auth (JWT flows)
@@ -76,6 +76,14 @@ await cms.auth.login(username, password, tenant?);
 await cms.auth.logout();
 await cms.auth.refresh();
 cms.auth.isAuthenticated;
+await cms.auth.methods(tenant?);                       // { methods: ["password", "magic-link", "passkey", ...] }
+await cms.auth.requestMagicLink(email, tenant?);       // always the same answer, registered or not
+await cms.auth.confirmMagicLink(token, tenant?);       // stores the tokens, like login
+await cms.auth.stepUp(code);                           // MFA code for a step-up token
+
+// passkeys: see "Passkeys" below
+await cms.passkeys.signInStart(tenant?);
+await cms.passkeys.signInFinish(credential, tenant?);
 
 // me
 await cms.me.tenants();
@@ -115,6 +123,59 @@ await cms.public.bySlug("post", "my-slug");           // one entry, or null
 await cms.public.menu("main");                         // a nav menu, or null
 cms.public.fileUrl(fileId);                            // a public file URL for <img src>
 ```
+
+### Magic links
+
+```ts
+await cms.auth.requestMagicLink("ann@example.com", "acme");
+// the email carries a link whose `token` query value goes back here, for the same tenant
+const res = await cms.auth.confirmMagicLink(token, "acme");
+```
+
+The tokens are stored when the answer has them. When the account has MFA the answer has
+`requiresMfa: true`, a `mfaChallengeToken` and `mfaMethods`, nothing is stored, and the password login
+and passkey sign-in answer the same way. A tenant that does not allow `magic-link` answers 403, and a
+bad, used or expired link answers 400, both as a `BarakoError`. The client has no call for a TOTP code
+at `POST /api/auth/mfa/verify` yet, only the passkey one below.
+
+### Passkeys
+
+Needs barakoCMS 6.0 with `passkey` named in the tenant's sign-in methods (`cms.auth.methods()` lists
+it when it is on). The server speaks JSON with every binary value as base64url. The browser helpers
+turn that into what `navigator.credentials` takes and back. They are exported from the same package
+and are a no-op import in Node, where `passkeysAvailable()` is false and `createPasskey` and
+`getPasskey` throw an error saying WebAuthn is not available.
+
+```ts
+import { createClient, createPasskey, getPasskey } from "@baryodev/barako-client";
+
+// sign in
+const { options } = await cms.passkeys.signInStart("acme");
+const res = await cms.passkeys.signInFinish(await getPasskey(options), "acme"); // stores the tokens
+
+// the account has MFA: answer with a passkey when the answer offers one
+if (res.requiresMfa && res.mfaMethods?.includes("passkey")) {
+  const started = await cms.passkeys.mfaStart(res.mfaChallengeToken!, "acme");
+  await cms.passkeys.mfaFinish(res.mfaChallengeToken!, await getPasskey(started.options), "acme");
+}
+
+// register one for the signed-in user, then list and remove
+const proof = { currentPassword: "..." }; // or { stepUp: (await cms.auth.stepUp(code)).stepUpToken }
+const start = await cms.passkeys.registerStart(proof);
+await cms.passkeys.registerFinish("work laptop", await createPasskey(start.options));
+const mine = await cms.passkeys.list();
+await cms.passkeys.remove(mine[0].id, proof);
+```
+
+Adding and removing a passkey needs proof of the account: `currentPassword` for an account with a
+password and no MFA, `stepUp` for an account with MFA, and nothing for one that signed in a few
+minutes ago. A missing or wrong proof is a 403. A passkey that signed in cannot also be the second
+factor, so a passkey sign-in that meets MFA offers `totp` only. A tenant that does not allow passkeys
+answers 403, every failed ceremony answers 400, and a user holds at most 20 passkeys (409).
+
+Without the browser helpers, `base64UrlToBuffer`, `bufferToBase64Url`, `toCreationOptions`,
+`toRequestOptions`, `registrationToJson` and `assertionToJson` do the conversions one at a time.
+The passkey routes for administrators are not in this client.
 
 ### Generic resources
 
