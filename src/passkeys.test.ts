@@ -348,6 +348,23 @@ describe("passkey registration and management", () => {
     expect(hdr(f.calls[1].init, "X-Step-Up")).toBe("s");
   });
 
+  it("tells a missing step-up from a wrong password", async () => {
+    const f = mockFetch([
+      { status: 403, body: { message: "Confirm with your authenticator code." }, headers: { "X-Step-Up-Required": "true" } },
+      { status: 403, body: { message: "The password is wrong." } },
+      { status: 403, body: { message: "x" }, headers: { "X-Step-Up-Required": "false" } },
+    ]);
+    const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
+    const needs = await cms.passkeys.registerStart().catch((e) => e);
+    const wrong = await cms.passkeys.registerStart({ currentPassword: "no" }).catch((e) => e);
+    const off = await cms.passkeys.remove("p1").catch((e) => e);
+    expect(needs.stepUpRequired).toBe(true);
+    expect(needs).toMatchObject({ status: 403, message: "Confirm with your authenticator code.", isForbidden: true });
+    expect(wrong.stepUpRequired).toBeUndefined();
+    expect(off.stepUpRequired).toBeUndefined();
+    expect(wrong.status).toBe(403);
+  });
+
   it("refuses an empty or dot id before any request", async () => {
     const f = mockFetch([{ status: 204 }]);
     const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });

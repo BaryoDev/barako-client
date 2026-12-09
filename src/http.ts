@@ -199,7 +199,8 @@ export function toError(res: TextResponse): BarakoError {
       message = body as string;
     }
   }
-  return new BarakoError(res.status, message, body);
+  const stepUp = res.headers.get("X-Step-Up-Required")?.trim().toLowerCase() === "true";
+  return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
 }
 
 /**
