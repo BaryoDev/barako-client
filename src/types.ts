@@ -77,7 +77,17 @@ export interface AuthTokens {
   refreshToken: string;
   refreshTokenExpiry: string;
   /** True when the password was right but the device needs approval: no tokens issued, an OTP was
-   *  emailed. Only appears on login for device-trust deployments. */
+   *  emailed. Collect the code and call `auth.verifyEmailCode(email, code, approvalChallenge)`. This is
+   *  the name the server sends. */
+  requiresDeviceApproval?: boolean;
+  /** Human-readable note, such as the device approval prompt. */
+  message?: string;
+  /** On a device approval, the address the code went to. */
+  email?: string;
+  /** On a device approval, send it back with the code to `auth.verifyEmailCode`. */
+  approvalChallenge?: string;
+  /** @deprecated The server never sent this name. `auth.login` sets it from `requiresDeviceApproval`
+   *  so code that reads it works, but read `requiresDeviceApproval`. */
   deviceApprovalRequired?: boolean;
   /** True when the first factor was right but the account has MFA enrolled: no tokens issued. Finish
    *  with `mfaChallengeToken`, at `passkeys.mfaStart` and `passkeys.mfaFinish` when `mfaMethods`

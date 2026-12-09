@@ -6,7 +6,8 @@ import type { AuthTokens, EmailCodeRequested, MagicLinkRequested, SignInMethods,
 export interface AuthResource {
   /** Sign in with a username and password. Optionally scope the token to a tenant (sent as X-Tenant).
    *  Stores the returned tokens. If the deployment requires device approval, the response has
-   *  `deviceApprovalRequired: true` and no tokens; collect the emailed OTP and verify it. */
+   *  `requiresDeviceApproval: true` and no tokens; collect the emailed code and pass it, with the
+   *  `approvalChallenge`, to `verifyEmailCode`. */
   login(username: string, password: string, tenant?: string, opts?: CallOptions): Promise<AuthTokens>;
   /** The sign-in methods this tenant offers (`password`, `email-code`, `magic-link`, `passkey`, and
    *  any a module adds), so a login screen can draw its choices. Anonymous. */
@@ -69,6 +70,11 @@ export function authResource(transport: Transport, store: TokenStore): AuthResou
         ...callOpts(opts),
       });
       if (tokens?.token) store.set({ token: tokens.token, refreshToken: tokens.refreshToken });
+      // Before 0.8 the type said `deviceApprovalRequired`, a name the server never sent. Fill it in
+      // so code written against that name sees the answer.
+      if (tokens?.requiresDeviceApproval && tokens.deviceApprovalRequired === undefined) {
+        tokens.deviceApprovalRequired = true;
+      }
       return tokens;
     },
 

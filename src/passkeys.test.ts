@@ -17,7 +17,7 @@ import {
 
 const BASE = "https://cms.test/barakocms-api";
 
-function mockFetch(responses: Array<{ status?: number; body?: unknown }>) {
+function mockFetch(responses: Array<{ status?: number; body?: unknown; headers?: Record<string, string> }>) {
   const calls: Array<{ url: string; init: RequestInit }> = [];
   let i = 0;
   const fn = (async (url: string, init: RequestInit) => {
@@ -26,7 +26,7 @@ function mockFetch(responses: Array<{ status?: number; body?: unknown }>) {
     i++;
     const status = r.status ?? 200;
     const payload = r.body !== undefined ? JSON.stringify(r.body) : "";
-    return new Response(status === 204 || payload === "" ? null : payload, { status });
+    return new Response(status === 204 || payload === "" ? null : payload, { status, headers: r.headers });
   }) as unknown as typeof fetch;
   return Object.assign(fn, { calls });
 }
@@ -182,6 +182,45 @@ describe("email codes and the TOTP second factor", () => {
     const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
     await expect(cms.auth.verifyMfa("chal", "000000")).rejects.toMatchObject({ status: 400, message: "Invalid code." });
     expect(store.get()).toEqual({});
+  });
+});
+
+describe("device approval on login", () => {
+  const approval = {
+    requiresDeviceApproval: true,
+    message: "Check your email.",
+    email: "a@b.test",
+    approvalChallenge: "chal",
+    token: "",
+    refreshToken: "",
+  };
+
+  it("types the fields the server sends, stores nothing, and keeps the old name working", async () => {
+    const f = mockFetch([{ body: approval }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const res = await cms.auth.login("u", "p");
+    expect(res.requiresDeviceApproval).toBe(true);
+    expect(res.approvalChallenge).toBe("chal");
+    expect(res.email).toBe("a@b.test");
+    expect(res.deviceApprovalRequired).toBe(true);
+    expect(store.get()).toEqual({});
+  });
+
+  it("leaves the old name unset on a normal login", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    expect((await cms.auth.login("u", "p")).deviceApprovalRequired).toBeUndefined();
+  });
+
+  it("completes with the emailed code and the challenge", async () => {
+    const f = mockFetch([{ body: approval }, { body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const a = await cms.auth.login("u", "p");
+    await cms.auth.verifyEmailCode(a.email!, "123456", a.approvalChallenge);
+    expect(sent(f.calls[1].init)).toEqual({ email: "a@b.test", code: "123456", approvalChallenge: "chal" });
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
   });
 });
 
