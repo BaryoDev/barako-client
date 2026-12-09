@@ -141,6 +141,22 @@ export interface PasskeyProof {
   stepUp?: string;
 }
 
+/** A passkey as an administrator sees it: the user's passkeys in every tenant, so `tenant` says where it was
+ *  registered. The credential id and the key are never returned. */
+export interface AdminPasskey {
+  id: string;
+  name: string;
+  tenant: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  transports: string[];
+}
+
+/** The answer of removing all of a user's passkeys. */
+export interface PasskeysRemoved {
+  removed: number;
+}
+
 export interface TenantSummary {
   slug: string;
   name: string;

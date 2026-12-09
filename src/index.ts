@@ -13,6 +13,7 @@ export type { TokenStore, Authenticator } from "./auth";
 
 export type { AuthResource } from "./resources/auth";
 export type { PasskeysResource, PasskeyStarted } from "./resources/passkeys";
+export type { UsersResource } from "./resources/users";
 export type { MeResource } from "./resources/me";
 export type { ContentsResource, WriteResult, RollbackResult } from "./resources/contents";
 export type { ContentTypesResource } from "./resources/content-types";

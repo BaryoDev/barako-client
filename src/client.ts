@@ -12,6 +12,7 @@ import { Transport } from "./transport";
 import { resourcesApi, type ResourceDefinition, type ResourcesApi } from "./resources";
 import { authResource, type AuthResource } from "./resources/auth";
 import { passkeysResource, type PasskeysResource } from "./resources/passkeys";
+import { usersResource, type UsersResource } from "./resources/users";
 import { meResource, type MeResource } from "./resources/me";
 import { contentsResource, type ContentsResource } from "./resources/contents";
 import { contentTypesResource, type ContentTypesResource } from "./resources/content-types";
@@ -59,6 +60,8 @@ export interface BarakoClient {
   /** Passkey sign-in, registration and management, and a passkey as an MFA second factor. The browser
    *  side is in `createPasskey`, `getPasskey` and the other WebAuthn helpers. */
   passkeys: PasskeysResource;
+  /** User administration: an administrator lists and removes another user's passkeys. */
+  users: UsersResource;
   me: MeResource;
   contents: ContentsResource;
   contentTypes: ContentTypesResource;
@@ -144,6 +147,7 @@ export function createClient(config: ClientConfig): BarakoClient {
   return {
     auth: authResource(transport, store),
     passkeys: passkeysResource(transport, store),
+    users: usersResource(transport),
     me: meResource(transport, store),
     contents: contentsResource(transport),
     contentTypes: contentTypesResource(transport),

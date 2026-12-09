@@ -184,7 +184,11 @@ answers 403, every failed ceremony answers 400, and a user holds at most 20 pass
 
 Without the browser helpers, `base64UrlToBuffer`, `bufferToBase64Url`, `toCreationOptions`,
 `toRequestOptions`, `registrationToJson` and `assertionToJson` do the conversions one at a time.
-The passkey routes for administrators are not in this client. The browser helpers are typed with the
+An administrator who holds `manage_users` handles another user's passkeys with `cms.users`:
+`listPasskeys(userId)` (every tenant, each with its `tenant`), `removePasskey(userId, passkeyId, reason)`
+and `removePasskeys(userId, reason)`, which answers `{ removed }`. The reason is required, goes to the
+audit log and is never mailed. Not on yourself (a 400 for the removals), and only a SuperAdmin acts on a
+user who holds a platform role (403). The browser helpers are typed with the
 DOM types (`PublicKeyCredential` and friends), so a project that compiles without the `DOM` lib needs
 `skipLibCheck` or the lib added.
 
