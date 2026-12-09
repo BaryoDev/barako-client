@@ -11,6 +11,7 @@ import { plainHttpGuard, resolveTimeouts, type HttpLimits, type Timeouts } from 
 import { Transport } from "./transport";
 import { resourcesApi, type ResourceDefinition, type ResourcesApi } from "./resources";
 import { authResource, type AuthResource } from "./resources/auth";
+import { passkeysResource, type PasskeysResource } from "./resources/passkeys";
 import { meResource, type MeResource } from "./resources/me";
 import { contentsResource, type ContentsResource } from "./resources/contents";
 import { contentTypesResource, type ContentTypesResource } from "./resources/content-types";
@@ -55,6 +56,9 @@ export interface ClientConfig {
 
 export interface BarakoClient {
   auth: AuthResource;
+  /** Passkey sign-in, registration and management, and a passkey as an MFA second factor. The browser
+   *  side is in `createPasskey`, `getPasskey` and the other WebAuthn helpers. */
+  passkeys: PasskeysResource;
   me: MeResource;
   contents: ContentsResource;
   contentTypes: ContentTypesResource;
@@ -139,6 +143,7 @@ export function createClient(config: ClientConfig): BarakoClient {
 
   return {
     auth: authResource(transport, store),
+    passkeys: passkeysResource(transport, store),
     me: meResource(transport, store),
     contents: contentsResource(transport),
     contentTypes: contentTypesResource(transport),

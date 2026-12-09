@@ -5,6 +5,7 @@ export type BarakoErrorCode = "timeout" | "aborted" | "network" | "invalid-json"
 export interface BarakoErrorInit {
   code?: BarakoErrorCode;
   outcomeUnknown?: boolean;
+  stepUpRequired?: boolean;
 }
 
 /** Thrown when the API returns a non-2xx response, or when a request cannot finish. Carries the
@@ -19,6 +20,11 @@ export class BarakoError extends Error {
    *  the server may have applied it. Check the server's state before repeating the write. An abort
    *  before the request was sent leaves it unset. */
   readonly outcomeUnknown?: boolean;
+  /** True when the API answered 403 with `X-Step-Up-Required: true`: the account has MFA and the call
+   *  needs a step-up token. Get one with `auth.stepUp(code)` and send it as `stepUp`. Unset for a
+   *  wrong password or any other refusal. A browser sees the header only when the API lists it in
+   *  `Access-Control-Expose-Headers` for a cross-origin call. */
+  readonly stepUpRequired?: boolean;
 
   constructor(status: number, message: string, body?: unknown, init?: BarakoErrorInit) {
     super(message);
@@ -27,6 +33,7 @@ export class BarakoError extends Error {
     this.body = body;
     if (init?.code) this.code = init.code;
     if (init?.outcomeUnknown) this.outcomeUnknown = true;
+    if (init?.stepUpRequired) this.stepUpRequired = true;
   }
 
   get isUnauthorized(): boolean {
