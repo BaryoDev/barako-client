@@ -65,15 +65,22 @@ const B64URL = /^[A-Za-z0-9_-]*$/;
 
 /** base64url (padding allowed or not) to bytes. Throws on a character outside the alphabet. */
 export function base64UrlToBuffer(input: string): ArrayBuffer {
-  if (typeof input !== "string" || !B64URL.test(input.replace(/=+$/, ""))) {
-    throw new Error("Not a base64url string.");
-  }
-  const b64 = input.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (typeof input !== "string") throw new Error("Not a base64url string.");
+  const unpadded = withoutPadding(input);
+  if (!B64URL.test(unpadded)) throw new Error("Not a base64url string.");
+  const b64 = unpadded.replace(/-/g, "+").replace(/_/g, "/");
   if (b64.length % 4 === 1) throw new Error("Not a base64url string.");
   const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes.buffer as ArrayBuffer;
+}
+
+/** The input without trailing "=" padding. A loop, so a long run of "=" costs linear time. */
+function withoutPadding(input: string): string {
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 61) end--;
+  return input.slice(0, end);
 }
 
 /** Bytes to base64url, without padding, as the server writes it. */
@@ -88,7 +95,7 @@ export function bufferToBase64Url(input: ArrayBuffer | ArrayBufferView): string 
   for (let i = 0; i < bytes.length; i += 0x8000) {
     bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return withoutPadding(btoa(bin)).replace(/\+/g, "-").replace(/\//g, "_");
 }
 
 function descriptors(list?: CredentialDescriptorJson[]): PublicKeyCredentialDescriptor[] | undefined {

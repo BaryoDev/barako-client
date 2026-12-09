@@ -445,6 +445,11 @@ describe("passkey as a second factor", () => {
 const bytes = (b: ArrayBuffer) => Array.from(new Uint8Array(b));
 
 describe("base64url", () => {
+  it("refuses a long run of padding that is not at the end, in linear time", () => {
+    expect(() => base64UrlToBuffer("=".repeat(200_000) + "A")).toThrow("Not a base64url string.");
+    expect(bytes(base64UrlToBuffer("AQID" + "=".repeat(200_000)))).toEqual([1, 2, 3]);
+  });
+
   it("round trips every byte value", () => {
     const all = new Uint8Array(256).map((_, i) => i);
     const text = bufferToBase64Url(all);
