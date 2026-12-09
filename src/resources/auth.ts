@@ -1,7 +1,7 @@
 import { callOpts, type CallOptions } from "../http";
 import type { Transport } from "../transport";
 import type { TokenStore } from "../auth";
-import type { AuthTokens, MagicLinkRequested, SignInMethods, StepUpToken } from "../types";
+import type { AuthTokens, EmailCodeRequested, MagicLinkRequested, SignInMethods, StepUpToken } from "../types";
 
 export interface AuthResource {
   /** Sign in with a username and password. Optionally scope the token to a tenant (sent as X-Tenant).
@@ -20,6 +20,26 @@ export interface AuthResource {
    *  `mfaChallengeToken` instead, and nothing is stored. A bad, used or expired link fails with 400.
    *  Pass the same tenant the link was requested for. */
   confirmMagicLink(token: string, tenant?: string, opts?: CallOptions): Promise<AuthTokens>;
+  /** Email a sign-in code to `email`. The answer is the same whether or not the address is
+   *  registered. The tenant must allow `otp` (the `email-code` method) and the instance needs a mail
+   *  provider, or the call fails (403, or 503 with no provider). */
+  requestEmailCode(email: string, tenant?: string, opts?: CallOptions): Promise<EmailCodeRequested>;
+  /** Spend an emailed code, a sign-in code or the device approval code a login asked for, and sign
+   *  in. Stores the returned tokens. For a device approval, pass the `approvalChallenge` the login
+   *  returned: a tenant that does not allow sign-in codes spends the code only with it. When the
+   *  account has MFA the answer has `requiresMfa` and nothing is stored. A wrong code fails with 400. */
+  verifyEmailCode(
+    email: string,
+    code: string,
+    approvalChallenge?: string,
+    tenant?: string,
+    opts?: CallOptions,
+  ): Promise<AuthTokens>;
+  /** Answer an MFA challenge with a code from the authenticator app or a recovery code.
+   *  `challengeToken` is the `mfaChallengeToken` a sign-in returned. Stores the returned tokens.
+   *  A wrong code fails with 400 and counts toward the account's lock (five wrong codes, 15 minutes).
+   *  For a passkey as the second factor see `passkeys.mfaStart`. */
+  verifyMfa(challengeToken: string, code: string, tenant?: string, opts?: CallOptions): Promise<AuthTokens>;
   /** Trade a code from the authenticator app (or a recovery code) for a short-lived step-up token,
    *  for the account with MFA that adds or removes a passkey. Signed in, MFA enrolled. */
   stepUp(code: string, opts?: CallOptions): Promise<StepUpToken>;
@@ -71,6 +91,47 @@ export function authResource(transport: Transport, store: TokenStore): AuthResou
         readDeadline: true, // sends a mail, so a timeout still says the outcome is unknown
         ...callOpts(opts),
       }),
+
+    requestEmailCode: (email, tenant, opts) =>
+      transport.request<EmailCodeRequested>({
+        method: "POST",
+        path: "/api/auth/otp/request",
+        body: { email },
+        headers: tenant ? { "X-Tenant": tenant } : undefined,
+        noRetry: true,
+        readDeadline: true, // sends a mail, so a timeout still says the outcome is unknown
+        ...callOpts(opts),
+      }),
+
+    async verifyEmailCode(email, code, approvalChallenge, tenant, opts) {
+      const tokens = await transport.request<AuthTokens>({
+        method: "POST",
+        path: "/api/auth/otp/verify",
+        body: { email, code, ...(approvalChallenge ? { approvalChallenge } : {}) },
+        headers: tenant ? { "X-Tenant": tenant } : undefined,
+        noRetry: true,
+        credentialed: true, // carries the code
+        readDeadline: true, // spends the code
+        ...callOpts(opts),
+      });
+      if (tokens?.token) store.set({ token: tokens.token, refreshToken: tokens.refreshToken });
+      return tokens;
+    },
+
+    async verifyMfa(challengeToken, code, tenant, opts) {
+      const tokens = await transport.request<AuthTokens>({
+        method: "POST",
+        path: "/api/auth/mfa/verify",
+        body: { challengeToken, code },
+        headers: tenant ? { "X-Tenant": tenant } : undefined,
+        noRetry: true,
+        credentialed: true, // carries the challenge token and a code
+        readDeadline: true,
+        ...callOpts(opts),
+      });
+      if (tokens?.token) store.set({ token: tokens.token, refreshToken: tokens.refreshToken });
+      return tokens;
+    },
 
     async confirmMagicLink(token, tenant, opts) {
       const tokens = await transport.request<AuthTokens>({

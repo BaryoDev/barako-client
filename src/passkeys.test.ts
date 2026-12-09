@@ -113,6 +113,78 @@ describe("sign-in methods and magic links", () => {
   });
 });
 
+describe("email codes and the TOTP second factor", () => {
+  it("requests a code with the tenant header and stores nothing", async () => {
+    const f = mockFetch([{ body: { message: "If that email is registered, a code has been sent." } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    expect((await cms.auth.requestEmailCode("a@b.test", "acme")).message).toMatch(/code/);
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/otp/request`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ email: "a@b.test" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({});
+  });
+
+  it("maps a tenant that refuses codes to 403 and no mail provider to 503", async () => {
+    const f = mockFetch([{ status: 403, body: { message: "no" } }, { status: 503, body: { message: "no mail" } }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    await expect(cms.auth.requestEmailCode("a@b.test")).rejects.toMatchObject({ status: 403 });
+    await expect(cms.auth.requestEmailCode("a@b.test")).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("verifies a code and stores the tokens", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await cms.auth.verifyEmailCode("a@b.test", "123456", undefined, "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/otp/verify`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ email: "a@b.test", code: "123456" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+  });
+
+  it("sends the approval challenge of a device approval", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const cms = createClient({ baseUrl: BASE, fetch: f });
+    await cms.auth.verifyEmailCode("a@b.test", "123456", "chal");
+    expect(sent(f.calls[0].init)).toEqual({ email: "a@b.test", code: "123456", approvalChallenge: "chal" });
+  });
+
+  it("returns the MFA challenge from a code and stores nothing; a wrong code is a 400", async () => {
+    const f = mockFetch([
+      { body: { requiresMfa: true, mfaChallengeToken: "c", mfaMethods: ["totp"], token: "", refreshToken: "" } },
+      { status: 400, body: { message: "Invalid or expired code." } },
+    ]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    expect((await cms.auth.verifyEmailCode("a@b.test", "1")).requiresMfa).toBe(true);
+    expect(store.get()).toEqual({});
+    await expect(cms.auth.verifyEmailCode("a@b.test", "2")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("answers an MFA challenge with a code and stores the tokens", async () => {
+    const f = mockFetch([{ body: tokens }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await cms.auth.verifyMfa("chal", "123456", "acme");
+    expect(f.calls[0].url).toBe(`${BASE}/api/auth/mfa/verify`);
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(sent(f.calls[0].init)).toEqual({ challengeToken: "chal", code: "123456" });
+    expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+  });
+
+  it("maps a wrong code or an expired challenge to a 400 and stores nothing", async () => {
+    const f = mockFetch([{ status: 400, body: { message: "Invalid code." } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    await expect(cms.auth.verifyMfa("chal", "000000")).rejects.toMatchObject({ status: 400, message: "Invalid code." });
+    expect(store.get()).toEqual({});
+  });
+});
+
 // --- passkeys ---------------------------------------------------------------
 
 describe("passkey sign-in", () => {

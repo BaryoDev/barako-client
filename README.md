@@ -79,6 +79,9 @@ cms.auth.isAuthenticated;
 await cms.auth.methods(tenant?);                       // { methods: ["password", "magic-link", "passkey", ...] }
 await cms.auth.requestMagicLink(email, tenant?);       // always the same answer, registered or not
 await cms.auth.confirmMagicLink(token, tenant?);       // stores the tokens, like login
+await cms.auth.requestEmailCode(email, tenant?);       // a sign-in code by email
+await cms.auth.verifyEmailCode(email, code, approvalChallenge?, tenant?); // stores the tokens
+await cms.auth.verifyMfa(challengeToken, code, tenant?);  // TOTP or recovery code, stores the tokens
 await cms.auth.stepUp(code);                           // MFA code for a step-up token
 
 // passkeys: see "Passkeys" below
@@ -135,8 +138,9 @@ const res = await cms.auth.confirmMagicLink(token, "acme");
 The tokens are stored when the answer has them. When the account has MFA the answer has
 `requiresMfa: true`, a `mfaChallengeToken` and `mfaMethods`, nothing is stored, and the password login
 and passkey sign-in answer the same way. A tenant that does not allow `magic-link` answers 403, and a
-bad, used or expired link answers 400, both as a `BarakoError`. The client has no call for a TOTP code
-at `POST /api/auth/mfa/verify` yet, only the passkey one below.
+bad, used or expired link answers 400, both as a `BarakoError`. Answer the challenge with
+`cms.auth.verifyMfa(res.mfaChallengeToken, code)`, or with a passkey (below). A wrong code is a 400
+and counts toward the account's lock.
 
 ### Passkeys
 

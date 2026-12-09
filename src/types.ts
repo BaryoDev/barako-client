@@ -97,6 +97,11 @@ export interface SignInMethods {
   methods: string[];
 }
 
+/** The answer to an email code request. It is the same whether or not the address is registered. */
+export interface EmailCodeRequested {
+  message: string;
+}
+
 /** The answer to a magic link request. It is the same whether or not the address is registered. */
 export interface MagicLinkRequested {
   message: string;
