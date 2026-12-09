@@ -93,7 +93,7 @@ export function authResource(transport: Transport, store: TokenStore): AuthResou
         path: "/api/auth/mfa/step-up",
         body: { code },
         credentialed: true, // carries a one-time code
-        read: true, // saves nothing the caller needs to repeat safely
+        read: true, // a wrong code counts toward the account's lock, but nothing is saved that a repeat would change
         ...callOpts(opts),
       }),
 

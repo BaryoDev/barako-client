@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   assertionToJson,
@@ -106,6 +107,7 @@ describe("sign-in methods and magic links", () => {
     const cms = createClient({ baseUrl: BASE, fetch: f, token: "jwt" });
     expect(await cms.auth.stepUp("123456")).toEqual({ stepUpToken: "s", expiresAt: "later" });
     expect(f.calls[0].url).toBe(`${BASE}/api/auth/mfa/step-up`);
+    expect(f.calls[0].init.method).toBe("POST");
     expect(sent(f.calls[0].init)).toEqual({ code: "123456" });
     expect(hdr(f.calls[0].init, "Authorization")).toBe("Bearer jwt");
   });
@@ -133,6 +135,15 @@ describe("passkey sign-in", () => {
     expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/sign-in/finish`);
     expect(sent(f.calls[0].init)).toEqual({ credential: cred });
     expect(hdr(f.calls[0].init, "X-Tenant")).toBe("acme");
+    expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
+  });
+
+  it("stores the limited token of an account that must enrol in MFA", async () => {
+    const f = mockFetch([{ body: { ...tokens, mfaEnrollmentRequired: true } }]);
+    const store = memoryStore();
+    const cms = createClient({ baseUrl: BASE, fetch: f, storage: store });
+    const res = await cms.passkeys.signInFinish(cred);
+    expect(res.mfaEnrollmentRequired).toBe(true);
     expect(store.get()).toEqual({ token: "t1", refreshToken: "r1" });
   });
 
@@ -220,6 +231,8 @@ describe("passkey registration and management", () => {
     expect(f.calls[0].url).toBe(`${BASE}/api/auth/passkeys/p%2F1`);
     expect(f.calls[0].init.method).toBe("DELETE");
     expect(sent(f.calls[0].init)).toEqual({ currentPassword: "pw" });
+    expect(f.calls[1].url).toBe(`${BASE}/api/auth/passkeys/p2`);
+    expect(f.calls[1].init.method).toBe("DELETE");
     expect(f.calls[1].init.body).toBeUndefined();
     expect(hdr(f.calls[1].init, "X-Step-Up")).toBe("s");
   });
@@ -333,6 +346,14 @@ describe("base64url", () => {
     expect(() => base64UrlToBuffer("A")).toThrow(/base64url/);
   });
 
+  it("encodes a buffer from another realm", () => {
+    const foreign = vm.runInNewContext("new Uint8Array([1, 2]).buffer") as ArrayBuffer;
+    expect(foreign instanceof ArrayBuffer).toBe(false);
+    expect(bufferToBase64Url(foreign)).toBe("AQI");
+    const view = vm.runInNewContext("new Uint8Array([9, 1, 2])") as Uint8Array;
+    expect(bufferToBase64Url(view.subarray(1))).toBe("AQI");
+  });
+
   it("encodes a view at its own offset and a large buffer", () => {
     const backing = new Uint8Array([9, 9, 1, 2, 9]);
     expect(bufferToBase64Url(backing.subarray(2, 4))).toBe("AQI");
@@ -410,6 +431,37 @@ describe("credential to JSON", () => {
     );
     expect(json.response).toEqual({ clientDataJSON: "Aw", attestationObject: "BA" });
     expect("authenticatorAttachment" in json).toBe(false);
+  });
+
+  it("keeps only the transports the server accepts", () => {
+    const json = registrationToJson(
+      fakeCredential({
+        clientDataJSON: new Uint8Array([3]).buffer,
+        attestationObject: new Uint8Array([4]).buffer,
+        getTransports: () => ["usb", "nfc", "ble", "smart-card", "hybrid", "internal", "cable", "lightning"],
+      }),
+    );
+    expect(json.response.transports).toEqual(["usb", "nfc", "ble", "smart-card", "hybrid", "internal"]);
+    const none = registrationToJson(
+      fakeCredential({
+        clientDataJSON: new Uint8Array([3]).buffer,
+        attestationObject: new Uint8Array([4]).buffer,
+        getTransports: () => ["cable"],
+      }),
+    );
+    expect("transports" in none.response).toBe(false);
+  });
+
+  it("sends a zero-length user handle as null", () => {
+    const json = assertionToJson(
+      fakeCredential({
+        clientDataJSON: new Uint8Array([3]).buffer,
+        authenticatorData: new Uint8Array([4]).buffer,
+        signature: new Uint8Array([5]).buffer,
+        userHandle: new ArrayBuffer(0),
+      }),
+    );
+    expect(json.response.userHandle).toBeNull();
   });
 
   it("writes an assertion, and omits a null user handle", () => {

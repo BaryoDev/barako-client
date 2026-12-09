@@ -54,9 +54,12 @@ export interface AssertionCredentialJson {
   rawId: string;
   type: "public-key";
   authenticatorAttachment?: string;
-  response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string };
+  response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string | null };
   clientExtensionResults: Record<string, unknown>;
 }
+
+/** The transports the server accepts back. */
+const TRANSPORTS = ["usb", "nfc", "ble", "smart-card", "hybrid", "internal"];
 
 const B64URL = /^[A-Za-z0-9_-]*$/;
 
@@ -75,10 +78,11 @@ export function base64UrlToBuffer(input: string): ArrayBuffer {
 
 /** Bytes to base64url, without padding, as the server writes it. */
 export function bufferToBase64Url(input: ArrayBuffer | ArrayBufferView): string {
-  const bytes =
-    input instanceof ArrayBuffer
-      ? new Uint8Array(input)
-      : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  // isView, not instanceof ArrayBuffer: a buffer from another realm (an iframe, a vm context) fails
+  // instanceof and would encode as an empty string.
+  const bytes = ArrayBuffer.isView(input)
+    ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+    : new Uint8Array(input);
   let bin = "";
   // In slices, so a large buffer does not overflow the argument limit of fromCharCode.
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -124,7 +128,11 @@ function attachment(cred: PublicKeyCredential): { authenticatorAttachment?: stri
  *  Built by hand, not with `toJSON()`, which older browsers do not have. */
 export function registrationToJson(cred: PublicKeyCredential): RegistrationCredentialJson {
   const res = cred.response as AuthenticatorAttestationResponse;
-  const transports = typeof res.getTransports === "function" ? res.getTransports() : [];
+  // The server reads the list into an enum and refuses a value it does not know, so a browser that
+  // reports another one (an older name such as "cable") does not fail the registration.
+  const transports = (typeof res.getTransports === "function" ? res.getTransports() : []).filter((t) =>
+    TRANSPORTS.includes(t),
+  );
   return {
     id: cred.id,
     rawId: bufferToBase64Url(cred.rawId),
@@ -151,7 +159,8 @@ export function assertionToJson(cred: PublicKeyCredential): AssertionCredentialJ
       clientDataJSON: bufferToBase64Url(res.clientDataJSON),
       authenticatorData: bufferToBase64Url(res.authenticatorData),
       signature: bufferToBase64Url(res.signature),
-      ...(res.userHandle ? { userHandle: bufferToBase64Url(res.userHandle) } : {}),
+      // An empty handle is sent as null: "" is refused by the server. No handle at all is left out.
+      ...(res.userHandle ? { userHandle: res.userHandle.byteLength ? bufferToBase64Url(res.userHandle) : null } : {}),
     },
     clientExtensionResults: cred.getClientExtensionResults() as Record<string, unknown>,
   };

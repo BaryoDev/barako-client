@@ -153,18 +153,23 @@ import { createClient, createPasskey, getPasskey } from "@baryodev/barako-client
 const { options } = await cms.passkeys.signInStart("acme");
 const res = await cms.passkeys.signInFinish(await getPasskey(options), "acme"); // stores the tokens
 
-// the account has MFA: answer with a passkey when the answer offers one
-if (res.requiresMfa && res.mfaMethods?.includes("passkey")) {
-  const started = await cms.passkeys.mfaStart(res.mfaChallengeToken!, "acme");
-  await cms.passkeys.mfaFinish(res.mfaChallengeToken!, await getPasskey(started.options), "acme");
-}
-
 // register one for the signed-in user, then list and remove
 const proof = { currentPassword: "..." }; // or { stepUp: (await cms.auth.stepUp(code)).stepUpToken }
 const start = await cms.passkeys.registerStart(proof);
 await cms.passkeys.registerFinish("work laptop", await createPasskey(start.options));
 const mine = await cms.passkeys.list();
 await cms.passkeys.remove(mine[0].id, proof);
+```
+
+A passkey can also be the second factor after a password or a magic link, when the account has MFA
+and the answer's `mfaMethods` holds `"passkey"`:
+
+```ts
+const res = await cms.auth.confirmMagicLink(token, "acme"); // or cms.auth.login(...)
+if (res.requiresMfa && res.mfaMethods?.includes("passkey")) {
+  const started = await cms.passkeys.mfaStart(res.mfaChallengeToken!, "acme");
+  await cms.passkeys.mfaFinish(res.mfaChallengeToken!, await getPasskey(started.options), "acme"); // stores the tokens
+}
 ```
 
 Adding and removing a passkey needs proof of the account: `currentPassword` for an account with a
@@ -175,7 +180,9 @@ answers 403, every failed ceremony answers 400, and a user holds at most 20 pass
 
 Without the browser helpers, `base64UrlToBuffer`, `bufferToBase64Url`, `toCreationOptions`,
 `toRequestOptions`, `registrationToJson` and `assertionToJson` do the conversions one at a time.
-The passkey routes for administrators are not in this client.
+The passkey routes for administrators are not in this client. The browser helpers are typed with the
+DOM types (`PublicKeyCredential` and friends), so a project that compiles without the `DOM` lib needs
+`skipLibCheck` or the lib added.
 
 ### Generic resources
 
