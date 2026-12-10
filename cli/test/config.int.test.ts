@@ -1,0 +1,170 @@
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+// Exports the configuration of one instance, applies it to a fresh one, and asserts that a second
+// plan against the fresh one is empty. Skipped unless BARAKO_URL (the instance to export from) and
+// BARAKO_FRESH_URL (an instance with a database of its own that nothing has been applied to) are both
+// set, and skipped when core has no config routes yet (before 6.0).
+// Start both with cli/test/compose.yml. See cli/README.md.
+//
+// Core does not let an API key hold manage_config, so the CLI is given the token of the admin who
+// signs in. It sends whatever it is given as a bearer token.
+
+const SOURCE = (process.env.BARAKO_URL ?? "").replace(/\/+$/, "");
+const FRESH = (process.env.BARAKO_FRESH_URL ?? "").replace(/\/+$/, "");
+const ADMIN_USER = process.env.BARAKO_ADMIN_USER ?? "cliadmin";
+const ADMIN_PASSWORD = process.env.BARAKO_ADMIN_PASSWORD ?? "Cli-Test-Admin-1234!";
+const MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));
+
+interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+  json: any;
+}
+
+async function call(base: string, method: string, path: string, body?: unknown, token?: string): Promise<{ status: number; body: any }> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : undefined };
+}
+
+/** Sign-in answers 401 until the first-run seeder is done, so wait on the readiness probe. */
+async function waitReady(base: string): Promise<void> {
+  const deadline = Date.now() + 150_000;
+  for (;;) {
+    try {
+      if ((await fetch(`${base}/health/ready`)).ok) return;
+    } catch {
+      // The server is not listening yet.
+    }
+    if (Date.now() >= deadline) throw new Error(`${base} did not become ready in 150s.`);
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
+async function signIn(base: string): Promise<string> {
+  const res = await call(base, "POST", "/api/auth/login", { username: ADMIN_USER, password: ADMIN_PASSWORD });
+  if (res.status !== 200 || !res.body?.token) throw new Error(`Sign-in to ${base} answered ${res.status}.`);
+  return res.body.token as string;
+}
+
+function barako(base: string, token: string, args: string[]): Promise<Run> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [MAIN, ...args],
+      { env: { PATH: process.env.PATH, BARAKO_URL: base, BARAKO_API_KEY: token }, encoding: "utf8" },
+      (error, stdout, stderr) => {
+        const code = error ? (typeof error.code === "number" ? error.code : 99) : 0;
+        let json: unknown;
+        try {
+          json = JSON.parse((code === 0 ? stdout : stderr).trim());
+        } catch {
+          json = undefined;
+        }
+        resolve({ code, stdout, stderr, json });
+      },
+    );
+  });
+}
+
+describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh instance, plan again", () => {
+  let tmp = "";
+  let sourceToken = "";
+  let freshToken = "";
+  let supported = true;
+  const file = () => join(tmp, "config.yaml");
+
+  beforeAll(async () => {
+    tmp = mkdtempSync(join(tmpdir(), "barako-config-int-"));
+    await Promise.all([waitReady(SOURCE), waitReady(FRESH)]);
+    sourceToken = await signIn(SOURCE);
+    freshToken = await signIn(FRESH);
+    supported = (await call(SOURCE, "GET", "/api/config/export", undefined, sourceToken)).status !== 404;
+    if (!supported) return;
+
+    // Give the source something to export besides what core seeds. A second run on the same stack
+    // finds the blueprint already there.
+    const blog = await call(SOURCE, "POST", "/api/content-types/blueprints/blog", {}, sourceToken);
+    if (blog.status !== 200 && blog.status !== 201 && blog.status !== 409) throw new Error(`The blog blueprint answered ${blog.status}.`);
+  }, 240_000);
+
+  afterAll(() => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("exports to a YAML file, applies it to the fresh instance, and a second plan is empty", async (ctx) => {
+    if (!supported) ctx.skip();
+
+    const exported = await barako(SOURCE, sourceToken, ["export", "-o", file(), "--json"]);
+    expect(exported.code, exported.stderr).toBe(0);
+    expect(Object.keys(exported.json.result)).toEqual(["written", "sections", "withheld", "gaps"]);
+    expect(exported.json.result.sections).toContain("contentTypes");
+    expect(statSync(file()).size).toBeGreaterThan(0);
+    expect(readFileSync(file(), "utf8")).toMatch(/^version: 1$/m);
+
+    // The fresh instance lacks the blog types, so the first plan holds changes and changes nothing.
+    const before = await barako(FRESH, freshToken, ["plan", "-f", file(), "--json"]);
+    expect(before.code, before.stderr).toBe(0);
+    expect(before.json.result.applied).toBe(false);
+    expect(before.json.result.isEmpty).toBe(false);
+    expect(before.json.result.hasDestructiveChanges).toBe(false);
+
+    const applied = await barako(FRESH, freshToken, ["apply", "-f", file(), "--json"]);
+    expect(applied.code, applied.stderr).toBe(0);
+    expect(applied.json.result.applied).toBe(true);
+
+    const after = await barako(FRESH, freshToken, ["plan", "-f", file(), "--json"]);
+    expect(after.code, after.stderr).toBe(0);
+    expect(after.json.result.isEmpty).toBe(true);
+    expect(after.json.result.errors).toEqual([]);
+    for (const section of after.json.result.sections) expect(section.changes, section.section).toEqual([]);
+
+    // The text form says the same.
+    const text = await barako(FRESH, freshToken, ["plan", "-f", file()]);
+    expect(text.code).toBe(0);
+    expect(text.stdout.trim()).toBe("Nothing to change.");
+  }, 120_000);
+
+  it("the fresh instance now exports the same content types as the source", async (ctx) => {
+    if (!supported) ctx.skip();
+
+    const a = await barako(SOURCE, sourceToken, ["export", "--sections", "contentTypes"]);
+    const b = await barako(FRESH, freshToken, ["export", "--sections", "contentTypes"]);
+    expect(a.code, a.stderr).toBe(0);
+    expect(b.code, b.stderr).toBe(0);
+    const [source, fresh] = [JSON.parse(a.stdout), JSON.parse(b.stdout)];
+    expect(Object.keys(source.contentTypes ?? {}).length).toBeGreaterThan(0);
+    expect(fresh.contentTypes).toEqual(source.contentTypes);
+  }, 60_000);
+
+  it("a document from a JSON file applies too, and a bad version is refused with exit 2", async (ctx) => {
+    if (!supported) ctx.skip();
+
+    const name = join(tmp, `config-${randomBytes(3).toString("hex")}.json`);
+    const exported = await barako(SOURCE, sourceToken, ["export", "-o", name, "--sections", "contentTypes", "--json"]);
+    expect(exported.code, exported.stderr).toBe(0);
+    const again = await barako(FRESH, freshToken, ["plan", "-f", name, "--json"]);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.json.result.isEmpty).toBe(true);
+
+    const future = JSON.parse(readFileSync(name, "utf8"));
+    future.version = 999;
+    const futureFile = join(tmp, "future.json");
+    writeFileSync(futureFile, JSON.stringify(future));
+    const refused = await barako(FRESH, freshToken, ["plan", "-f", futureFile, "--json"]);
+    expect(refused.code).toBe(2);
+    expect(refused.json.error.code).toBe("validation");
+    expect(refused.json.error.message).toContain("version");
+  }, 60_000);
+});

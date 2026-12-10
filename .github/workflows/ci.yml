@@ -62,6 +62,7 @@ jobs:
       - name: Live suite
         env:
           BARAKO_URL: http://127.0.0.1:5188
+          BARAKO_FRESH_URL: http://127.0.0.1:5189
         run: npm run test:int
       - name: Server log
         if: failure()

@@ -61,6 +61,9 @@ Every command accepts `--url`, `--key-file` and `-o json|text`. The default is `
 | `create <resource>` | `barako create invoices --set total:=9 --dry-run` |
 | `update <resource> <id>` | `barako update invoices i1 --set total:=7` |
 | `delete <resource> <id>` | `barako delete invoices i1 --confirm i1` |
+| `plan -f <file>` | `barako plan -f cms.yaml` shows what applying the document would change. It changes nothing. See Configuration documents. |
+| `apply -f <file>` | `barako apply -f cms.yaml`, or `--allow-destructive` when the plan holds a destructive change. See Configuration documents. |
+| `export` | `barako export` writes the instance's configuration to stdout, `barako export -o cms.yaml` to a file. See Configuration documents. |
 | `up` | `barako up --port 8080 --kit blog`, or `--image core=<image>:<tag>` to run one service from another image. Starts a local stack (Postgres, core, Press, Brew, Caddy) from pinned images with Docker, then sets it up. See Local stack. Needs no connection. |
 | `status` | `barako status` shows which stack services run and the URLs. Needs no connection. |
 | `down` | `barako down` stops the stack and removes its containers. The data is kept. Needs no connection. |
@@ -135,6 +138,24 @@ or whitespace, and its only placeholder is `{id}` as a whole segment. `get`, `up
 `list` and `create` must not have it. Methods are GET for `list` and `get`, POST for `create`, PUT or PATCH for
 `update` and DELETE for `delete`. `update` may also hold `"merge": "data"`. `get`, `update` and `delete` hold `{id}` exactly once. An unknown key, or any other fault, refuses the file with a usage error
 naming the resource and the key.
+
+## Configuration documents
+
+`plan`, `apply` and `export` drive core's config engine (`/api/config/plan`, `/api/config/apply`, `/api/config/export`). A document is an object with `version` and one key per section, as `export` writes it.
+
+```bash
+barako export -o cms.yaml          # YAML for .yaml and .yml, JSON for any other name, JSON on stdout
+barako plan -f cms.yaml            # what would change, nothing is written
+barako apply -f cms.yaml           # all of it or none
+barako apply -f cms.yaml --allow-destructive
+```
+
+- `-f` reads YAML for `.yaml` and `.yml`, JSON for `.json`, and tries JSON then YAML for any other name. A missing file exits 1, a file that does not parse exits 2.
+- Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is shown, nothing is applied, and the exit code is 3.
+- `export` takes `--sections a,b` and `--types post,page`. On `export`, `-o` is the output file, and `--output json|text` still picks the format.
+- Output is text. `--json` prints one line, `{"ok":true,"result":...}`, with the plan as `applied`, `hasDestructiveChanges`, `isEmpty`, `errors`, `refusals` and `sections` (each with `section`, `changes`, `errors`, `refusals`, `conflicts`, `notes`; each change with `key`, `kind` of `create`, `change` or `destructive`, `summary` and `details`). A refusal from core (400, 403, 409, 422) exits 2, 5, 3 and 2, and prints the server's title and errors.
+- Core gives `manage_config` to a signed-in user, not to an API key (`cap:manage_config` is refused). Set `BARAKO_API_KEY` to that user's token. A 403 says so.
+- Needs `@baryodev/barako-client` 0.8.0 or later for the config calls, and a core with the config routes (6.0).
 
 ## Local stack
 
@@ -291,11 +312,11 @@ The suite in `cli/test` runs the built CLI against a real server. It is skipped 
 
 ```bash
 docker compose -f cli/test/compose.yml up -d
-BARAKO_URL=http://127.0.0.1:5188 npm run test:int
+BARAKO_URL=http://127.0.0.1:5188 BARAKO_FRESH_URL=http://127.0.0.1:5189 npm run test:int
 docker compose -f cli/test/compose.yml down -v
 ```
 
-The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag.
+`BARAKO_FRESH_URL` is a second instance with its own database. Without it the config round trip test is skipped. The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag.
 
 ## License
 
