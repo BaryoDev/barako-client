@@ -11,10 +11,8 @@ describe("configProbe", () => {
     expect(configProbe(200, "master")).toEqual({ action: "run" });
   });
 
-  it("skips on a 404 from the pinned release that predates the routes", () => {
-    const p = configProbe(404, "5.9.0", "0.8.0");
-    expect(p.action).toBe("skip");
-    expect(p.reason).toContain("5.9.0");
+  it("fails on a 404 from 5.9.0 too, since 5.9.0 has the config routes", () => {
+    expect(() => configProbe(404, "5.9.0", "0.8.0")).toThrow(/answered 404 on core 5.9.0/);
   });
 
   it("fails on a 404 from master, from another tag, or with no tag, whatever the client", () => {
