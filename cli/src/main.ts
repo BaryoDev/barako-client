@@ -3,7 +3,7 @@ import type { BarakoClient, ResourceDefinition } from "@baryodev/barako-client";
 import { readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { connect, type Env } from "./connect";
-import { CliError, escapeControls, render, scrubText, toCliError, type Outcome } from "./output";
+import { CliError, escapeControls, render, scrubText, scrubValue, toCliError, type Outcome } from "./output";
 import { commands, type ArgSpec, type Command, type Stdio } from "./registry";
 import { writePrivateFile } from "./write-private";
 import { loadResourcesFile } from "./resources-file";
@@ -147,7 +147,9 @@ function toText(outcome: Outcome, command: Command | undefined, secrets: readonl
       const extra = outcome.error.textExtra;
       return `error (${outcome.error.code}): ${escapeControls(scrubText(outcome.error.message, secrets), "\t")}\n${extra ? scrubText(extra, secrets) + "\n" : ""}`;
     }
-    const r = outcome.result;
+    // Redacted on the raw values, before a renderer turns them into text: escaping a control character
+    // first would leave a form of the key that no later scrub matches.
+    const r = scrubValue(outcome.result, secrets);
     if (command?.text) return command.text(r) + "\n";
     return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
   })();

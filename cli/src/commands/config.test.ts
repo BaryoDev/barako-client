@@ -716,7 +716,12 @@ describe("aliases, loops and keys in YAML", () => {
   it("keys 1 and \"1\", and 1 and 1.0, are one property and are refused", async () => {
     await rejects('version: 1\n1: a\n"1": b\n', /^a\.yaml holds a key more than once \(line 3, column 1\)\.$/);
     await rejects("version: 1\n1: a\n1.0: b\n", /holds a key more than once/);
-    await rejects("version: 1\nnull: a\n\"null\": b\n", /holds a key more than once/);
+    // A null key becomes the property "", as the yaml package builds the object. It is not "null".
+    await rejects('version: 1\nnull: a\n"": b\n', /holds a key more than once \(line 3, column 1\)/);
+    await rejects("version: 1\n~: a\n\"\": b\n", /holds a key more than once/);
+    const ok = await cli(["plan", "-f", "ok.yaml"], { files: { "ok.yaml": 'version: 1\nnull: a\n"null": b\n' }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(ok.code).toBe(0);
+    expect(ok.calls[0]!.body.document).toEqual({ version: 1, "": "a", null: "b" });
   });
 
   it("a key that is a collection or an alias is refused", async () => {
@@ -771,5 +776,34 @@ describe("a key with a C1 character in it", () => {
     expect(r.err).not.toContain("bcms_k");
     expect(r.err).not.toContain("u0085");
     expect(r.err).toContain("[redacted]");
+  });
+});
+
+describe("redaction happens on the raw values, before any text is built", () => {
+  const KEY = "bcms_k\u001bey_7";
+
+  it("a plan whose summary and details hold the key with a control character prints neither the key nor its pieces", async () => {
+    const plan = {
+      ...PLAN_ONE,
+      sections: [{ ...PLAN_ONE.sections[0], changes: [{ key: `k-${KEY}`, kind: "create", summary: `uses ${KEY}`, details: [`header ${KEY}`] }], notes: [KEY] }],
+    };
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { env: { BARAKO_API_KEY: KEY }, files: FILES, reply: () => ({ body: plan }) });
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("bcms_k");
+    expect(r.out).not.toContain("u001b");
+    expect(r.out).not.toContain("ey_7");
+    expect(r.out).toContain("uses [redacted]");
+    expect(r.out).toContain("header [redacted]");
+    expect(r.out).toContain("k-[redacted]");
+  });
+
+  it("the same holds for a plan in a refusal's text lines and for an export written as text", async () => {
+    const plan = { ...PLAN_DESTRUCTIVE, sections: [{ ...PLAN_DESTRUCTIVE.sections[0], changes: [{ key: "page", kind: "destructive", summary: `drops ${KEY}`, details: [] }] }] };
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { env: { BARAKO_API_KEY: KEY }, files: FILES, reply: () => ({ status: 409, body: plan }) });
+    expect(r.err).not.toContain("bcms_k");
+    expect(r.err).not.toContain("u001b");
+    const e = await cli(["export", "-o", "text"], { env: { BARAKO_API_KEY: KEY }, reply: () => ({ body: { version: 1, note: KEY } }) });
+    expect(e.out).not.toContain("bcms_k");
+    expect(e.out).not.toContain("u001b");
   });
 });

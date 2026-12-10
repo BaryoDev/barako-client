@@ -87,7 +87,8 @@ function checkTree(path: string, doc: Document.Parsed, lines: LineCounter): void
         // The property name the CLI will send is the string of the resolved key, so `1` and "1" are one
         // key. A collection or an alias as a key has no plain name, and is refused.
         if (!isScalar(key)) throw new CliError("validation", `${path} uses a key that is not a plain value${where}.`);
-        const id = String(key.value);
+        // As the yaml package names the property when it builds the object: a null key is "".
+        const id = key.value === null ? "" : String(key.value);
         if (seen.has(id)) throw new CliError("validation", `${path} holds a key more than once${where}.`);
         seen.add(id);
         if (isNode(pair.value)) children.push(pair.value);

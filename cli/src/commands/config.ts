@@ -263,8 +263,9 @@ const applyCommand: Command = {
   },
 };
 
-/** The result of an export written to a file, told apart from a document by identity. */
-const written = new WeakSet<object>();
+/** The result of an export written to a file, told apart from a document: a document always has a
+ *  `version`, and this has `written`. Redaction copies the result, so identity cannot be used. */
+const isWritten = (r: unknown): r is Record<string, unknown> => isObject(r) && typeof r.written === "string" && !("version" in r);
 
 function list(args: Record<string, unknown>, name: string): string[] | undefined {
   const v = args[name];
@@ -296,7 +297,7 @@ const exportCommand: Command = {
     { name: "sections", kind: "flag", type: "string", description: "Only these sections, comma separated." },
     { name: "types", kind: "flag", type: "string", description: "Only these content types in contentTypes and contents, comma separated." },
   ],
-  text: (r) => (isObject(r) && written.has(r) ? writtenText(r) : formatConfig(r as ConfigDocument).trimEnd()),
+  text: (r) => (isWritten(r) ? writtenText(r) : formatConfig(r as ConfigDocument).trimEnd()),
   async run(ctx, args) {
     const out = args.file;
     if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-f needs a file name.");
@@ -323,7 +324,6 @@ const exportCommand: Command = {
       withheld: strings(safe.withheld),
       gaps: isObject(safe.gaps) ? safe.gaps : {},
     };
-    written.add(result);
     return result;
   },
 };
