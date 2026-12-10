@@ -12,12 +12,6 @@ const FILE: ArgSpec = {
   required: true,
   description: "The configuration document. A .yaml or .yml file is read as YAML, a .json file as JSON, any other name as JSON, then YAML.",
 };
-const JSON_FLAG: ArgSpec = {
-  name: "json",
-  kind: "flag",
-  type: "boolean",
-  description: "Print one line of JSON, the way the other commands do, instead of text.",
-};
 
 /** Keys an export writes about itself. They are not sections. */
 const METADATA = new Set(["version", "exportedAt", "gaps", "withheld", "contentsWithheld"]);
@@ -137,7 +131,7 @@ function readDocument(ctx: RunContext, args: Record<string, unknown>): ConfigDoc
 }
 
 const DEFAULT_TITLES: Record<number, string> = {
-  400: "The server could not read the document.",
+  400: "The document cannot be applied.",
   403: "The key may not make a change the document asks for.",
   409: "The server refused the change.",
   422: "The server refused the change.",
@@ -186,7 +180,7 @@ export function configFailure(err: unknown, ctx: RunContext, allowDestructive: b
     const title = text(body.title) || text(body.message) || DEFAULT_TITLES[err.status] || base.message;
     message = lines.length ? `${title} ${lines.join(" ")}` : title;
   }
-  if (err.status === 403 && !plan) message += " An API key cannot hold manage_config. Use the token of a user who has it.";
+  if (err.status === 403) message += " These routes need a user token with manage_config, not an API key. Set BARAKO_API_KEY to that token.";
   if (plan && ctx.format === "text" && plan.sections.length) message += "\n" + planText(plan, false);
   return new CliError(base.code, message, { status: err.status, details: err.body });
 }
@@ -194,16 +188,24 @@ export function configFailure(err: unknown, ctx: RunContext, allowDestructive: b
 const planCommand: Command = {
   name: "plan",
   summary: "Show what applying a configuration document would change. Changes nothing. Needs manage_config.",
-  args: [FILE, JSON_FLAG],
-  humanDefault: true,
+  args: [FILE],
   text: (r) => planText(r as PlanResult),
   async run(ctx, args) {
     const document = readDocument(ctx, args);
+    let plan: PlanResult;
     try {
-      return toPlanResult(await configCalls(ctx.client).plan(document));
+      plan = toPlanResult(await configCalls(ctx.client).plan(document));
     } catch (err) {
       throw configFailure(err, ctx, false);
     }
+    // Core answers a plan 200 even when it cannot be applied. Say so with the exit code apply would get
+    // for it, in core's own order: refused (5), a changed record (3), an error in a section (2).
+    const refused = plan.refusals.length > 0 || plan.sections.some((s) => s.refusals.length > 0);
+    const conflict = plan.sections.some((s) => s.conflicts.length > 0);
+    const invalid = plan.errors.length > 0 || plan.sections.some((s) => s.errors.length > 0);
+    const status = refused ? 403 : conflict ? 409 : invalid ? 400 : 0;
+    if (status !== 0) throw configFailure(new BarakoError(status, "", plan), ctx, false);
+    return plan;
   },
 };
 
@@ -212,10 +214,8 @@ const applyCommand: Command = {
   summary: "Apply a configuration document, all of it or none. A destructive change needs --allow-destructive. Needs manage_config.",
   args: [
     FILE,
-    { name: "allow-destructive", kind: "flag", type: "boolean", description: "Allow the changes the plan marks destructive. Without it, a plan that holds one is shown and refused." },
-    JSON_FLAG,
+    { name: "allow-destructive", kind: "flag", type: "boolean", description: "Allow the changes the plan marks destructive. Without it, a plan that holds one is refused (exit 3) and nothing is applied." },
   ],
-  humanDefault: true,
   text: (r) => planText(r as PlanResult),
   async run(ctx, args) {
     const document = readDocument(ctx, args);
@@ -241,18 +241,16 @@ function list(args: Record<string, unknown>, name: string): string[] | undefined
 
 const exportCommand: Command = {
   name: "export",
-  summary: "Write the instance's configuration as one document to stdout, or to a file with -o. A .yaml or .yml file gets YAML. Needs manage_config.",
+  summary: "Print the instance's configuration as one document, or write it to a file with -f. A .yaml or .yml file gets YAML. Needs manage_config.",
   args: [
-    { name: "out", short: "o", kind: "flag", type: "string", description: "Write the document to this file instead of stdout. The file is private to you. Here -o is the file, and --output still picks json or text." },
+    { name: "file", short: "f", kind: "flag", type: "string", description: "Write the document to this file instead of printing it. A .yaml or .yml name gets YAML, any other name JSON. The file is private to you. The result names the file." },
     { name: "sections", kind: "flag", type: "string", description: "Only these sections, comma separated." },
     { name: "types", kind: "flag", type: "string", description: "Only these content types in contentTypes and contents, comma separated." },
-    JSON_FLAG,
   ],
-  humanDefault: true,
   text: (r) => (isObject(r) && written.has(r) ? `Wrote ${esc(r.written as string)} (${plural((r.sections as string[]).length, "section", "sections")}).` : formatConfig(r as ConfigDocument).trimEnd()),
   async run(ctx, args) {
-    const out = args.out;
-    if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-o needs a file name.");
+    const out = args.file;
+    if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-f needs a file name.");
     if (typeof out === "string" && !ctx.writeFile) throw new CliError("usage", "This run cannot write files.");
     let doc: ConfigDocument;
     try {

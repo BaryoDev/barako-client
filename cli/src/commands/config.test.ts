@@ -88,7 +88,7 @@ const FILES = { "cms.json": JSON.stringify(DOC), "cms.yaml": "version: 1\nconten
 
 describe("barako plan", () => {
   it("posts the document from a JSON file and prints the plan as text", async () => {
-    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: PLAN_ONE }) });
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: PLAN_ONE }) });
     expect(r.code).toBe(0);
     expect(r.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`POST ${BASE}/api/config/plan`]);
     expect(r.calls[0]!.body).toEqual({ document: DOC });
@@ -100,7 +100,7 @@ describe("barako plan", () => {
   });
 
   it("reads a YAML file and sends the same document", async () => {
-    const r = await cli(["plan", "-f", "cms.yaml"], { files: FILES, reply: () => ({ body: EMPTY_PLAN }) });
+    const r = await cli(["plan", "-f", "cms.yaml", "-o", "text"], { files: FILES, reply: () => ({ body: EMPTY_PLAN }) });
     expect(r.code).toBe(0);
     expect(r.calls[0]!.body).toEqual({ document: DOC });
     expect(r.out).toContain("Nothing to change.");
@@ -113,15 +113,15 @@ describe("barako plan", () => {
   });
 
   it("shows a destructive plan and says apply needs the flag, with exit 0", async () => {
-    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: PLAN_DESTRUCTIVE }) });
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: PLAN_DESTRUCTIVE }) });
     expect(r.code).toBe(0);
     expect(r.out).toContain("destructive");
     expect(r.out).toContain("Removes the field Body from page.");
     expect(r.out).toContain("--allow-destructive");
   });
 
-  it("with --json prints one line with a fixed shape: keys and their order", async () => {
-    const r = await cli(["plan", "-f", "cms.json", "--json"], { files: FILES, reply: () => ({ body: PLAN_DESTRUCTIVE }) });
+  it("prints one line of JSON by default with a fixed shape: keys and their order", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: PLAN_DESTRUCTIVE }) });
     expect(r.code).toBe(0);
     expect(r.out.trim().split("\n")).toHaveLength(1);
     expect(Object.keys(r.json)).toEqual(["ok", "result"]);
@@ -135,11 +135,55 @@ describe("barako plan", () => {
   });
 
   it("fills a shape core left short, so the keys never vary", async () => {
-    const r = await cli(["plan", "-f", "cms.json", "--json"], { files: FILES, reply: () => ({ body: { sections: [{ section: "roles", changes: [{ key: "editor", kind: "destructive" }] }] } }) });
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: { sections: [{ section: "roles", changes: [{ key: "editor", kind: "destructive" }] }] } }) });
     const plan = r.json.result;
     expect(Object.keys(plan)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections"]);
     expect(plan.hasDestructiveChanges).toBe(true);
     expect(plan.sections[0]).toEqual({ section: "roles", changes: [{ key: "editor", kind: "destructive", summary: "", details: [] }], errors: [], refusals: [], conflicts: [], notes: [] });
+  });
+});
+
+describe("a plan that cannot be applied", () => {
+  const section = (extra: object) => ({ ...PLAN_ONE, sections: [{ ...PLAN_ONE.sections[0], ...extra }] });
+
+  it("with an error in a section exits 2 as validation, and the envelope keeps the plan", async () => {
+    const body = section({ errors: ["post: a field name is used twice"] });
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body }) });
+    expect(r.code).toBe(2);
+    expect(r.out).toBe("");
+    expect(Object.keys(r.json)).toEqual(["ok", "error"]);
+    expect(Object.keys(r.json.error)).toEqual(["code", "status", "message", "details"]);
+    expect(r.json.error.code).toBe("validation");
+    expect(r.json.error.status).toBe(400);
+    expect(r.json.error.message).toContain("contentTypes: post: a field name is used twice");
+    expect(r.json.error.details.sections[0].errors).toEqual(["post: a field name is used twice"]);
+  });
+
+  it("with an error on the document itself exits 2", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: { ...EMPTY_PLAN, errors: ["No version."] } }) });
+    expect(r.code).toBe(2);
+    expect(r.json.error.code).toBe("validation");
+  });
+
+  it("with a conflict exits 3", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: section({ conflicts: ["post is changed by another write"] }) }) });
+    expect(r.code).toBe(3);
+    expect(r.json.error.code).toBe("conflict");
+    expect(r.json.error.status).toBe(409);
+    expect(r.json.error.message).toContain("post is changed by another write");
+  });
+
+  it("with a refusal exits 5 and says these routes need a user token", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: section({ refusals: ["roles needs manage_roles"] }) }) });
+    expect(r.code).toBe(5);
+    expect(r.json.error.code).toBe("forbidden");
+    expect(r.json.error.message).toContain("These routes need a user token with manage_config, not an API key.");
+  });
+
+  it("a plan with only a destructive change is still a plan, exit 0", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: PLAN_DESTRUCTIVE }) });
+    expect(r.code).toBe(0);
+    expect(r.json.result.hasDestructiveChanges).toBe(true);
   });
 });
 
@@ -148,7 +192,7 @@ describe("barako apply", () => {
     c.body.allowDestructive === true ? { body: { ...PLAN_DESTRUCTIVE, applied: true } } : { status: 409, body: PLAN_DESTRUCTIVE };
 
   it("refuses a destructive plan without --allow-destructive: posts false, shows the plan, exits 3", async () => {
-    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply });
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply });
     expect(r.code).toBe(3);
     expect(r.calls).toHaveLength(1);
     expect(r.calls[0]!.url).toBe(`${BASE}/api/config/apply`);
@@ -159,10 +203,12 @@ describe("barako apply", () => {
     expect(r.err).toContain("Removes the field Body from page.");
   });
 
-  it("with --json the refusal is the usual error line and keeps the server's plan in details", async () => {
-    const r = await cli(["apply", "-f", "cms.json", "--json"], { files: FILES, reply });
+  it("the refusal is the usual error envelope on stderr, names the flag, and keeps the server's plan in details", async () => {
+    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply });
     expect(r.code).toBe(3);
     expect(r.out).toBe("");
+    expect(Object.keys(r.json)).toEqual(["ok", "error"]);
+    expect(Object.keys(r.json.error)).toEqual(["code", "status", "message", "details"]);
     expect(r.json.ok).toBe(false);
     expect(r.json.error.code).toBe("conflict");
     expect(r.json.error.status).toBe(409);
@@ -172,7 +218,7 @@ describe("barako apply", () => {
   });
 
   it("with --allow-destructive posts true and prints what was applied", async () => {
-    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive"], { files: FILES, reply });
+    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive", "-o", "text"], { files: FILES, reply });
     expect(r.code).toBe(0);
     expect(r.calls[0]!.body).toEqual({ document: DOC, allowDestructive: true });
     expect(r.out).toContain("Applied 2 changes.");
@@ -180,25 +226,33 @@ describe("barako apply", () => {
   });
 
   it("applies a plan with no destructive change without the flag", async () => {
-    const r = await cli(["apply", "-f", "cms.yaml"], { files: FILES, reply: () => ({ body: { ...PLAN_ONE, applied: true } }) });
+    const r = await cli(["apply", "-f", "cms.yaml", "-o", "text"], { files: FILES, reply: () => ({ body: { ...PLAN_ONE, applied: true } }) });
     expect(r.code).toBe(0);
     expect(r.calls[0]!.body.allowDestructive).toBe(false);
     expect(r.out).toContain("Applied 1 change.");
   });
 
   it("says so when there was nothing to apply", async () => {
-    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ body: { ...EMPTY_PLAN, applied: true } }) });
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: { ...EMPTY_PLAN, applied: true } }) });
     expect(r.out).toContain("Nothing to apply.");
   });
 
-  it("with --json prints one line with a fixed shape: keys and their order", async () => {
-    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive", "--json"], { files: FILES, reply });
+  it("prints one line of JSON by default with a fixed shape: keys and their order", async () => {
+    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive"], { files: FILES, reply });
     expect(r.code).toBe(0);
     expect(r.out.trim().split("\n")).toHaveLength(1);
     expect(Object.keys(r.json)).toEqual(["ok", "result"]);
     expect(Object.keys(r.json.result)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections"]);
     expect(Object.keys(r.json.result.sections[0].changes[0])).toEqual(["key", "kind", "summary", "details"]);
     expect(r.json.result.applied).toBe(true);
+  });
+
+  it("a 403 exits 5 and says these routes need a user token, not an API key", async () => {
+    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 403, body: { title: "Forbidden" } }) });
+    expect(r.code).toBe(5);
+    expect(r.json.error.code).toBe("forbidden");
+    expect(r.json.error.status).toBe(403);
+    expect(r.json.error.message).toBe("Forbidden These routes need a user token with manage_config, not an API key. Set BARAKO_API_KEY to that token.");
   });
 
   it("needs -f", async () => {
@@ -224,12 +278,14 @@ describe("control characters from the server", () => {
       },
     ],
   };
+  // The same plan without what makes a plan fail, so it prints.
+  const HOSTILE_OK = { ...HOSTILE, errors: [], sections: [{ ...HOSTILE.sections[0], errors: [] }] };
   const clean = (text: string) => {
     expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
   };
 
   it("are written out, not printed, in the text of a plan", async () => {
-    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: HOSTILE }) });
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: HOSTILE_OK }) });
     expect(r.code).toBe(0);
     clean(r.out);
     expect(r.out).toContain("k\\u001b[2Jey");
@@ -238,16 +294,20 @@ describe("control characters from the server", () => {
   });
 
   it("are written out in a refusal and in the file name of an export", async () => {
-    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 409, body: { ...HOSTILE, title: "T\u001b[2J" } }) });
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body: { ...HOSTILE, title: "T\u001b[2J" } }) });
     expect(r.code).toBe(3);
     clean(r.err);
     expect(r.err).toContain("T\\u001b[2J");
-    const e = await cli(["export", "-o", "a\u001b[2J.yaml"], { reply: () => ({ body: { version: 1 } }) });
+    const p = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: HOSTILE }) });
+    expect(p.code).toBe(2);
+    clean(p.err);
+    expect(p.err).toContain("k\\u001b[2Jey");
+    const e = await cli(["export", "-f", "a\u001b[2J.yaml"], { reply: () => ({ body: { version: 1 } }) });
     clean(e.out);
   });
 
-  it("stay as JSON escapes with --json", async () => {
-    const r = await cli(["plan", "-f", "cms.json", "--json"], { files: FILES, reply: () => ({ body: HOSTILE }) });
+  it("stay as JSON escapes in the default output", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: HOSTILE_OK }) });
     clean(r.out);
     expect(r.json.result.sections[0].changes[0].key).toBe("k\u001b[2Jey");
   });
@@ -256,37 +316,41 @@ describe("control characters from the server", () => {
 describe("barako export", () => {
   const DOC_OUT = { version: 1, exportedAt: "2026-12-10T00:00:00Z", gaps: { roles: ["a stored secret"] }, withheld: ["tenants"], contentTypes: { post: { fields: [] } } };
 
-  it("writes the document to stdout as JSON, with nothing else", async () => {
+  it("prints the document in the usual envelope, one line, with nothing on stderr", async () => {
     const r = await cli(["export"], { reply: () => ({ body: DOC_OUT }) });
     expect(r.code).toBe(0);
     expect(r.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET ${BASE}/api/config/export`]);
-    expect(JSON.parse(r.out)).toEqual(DOC_OUT);
+    expect(r.out.trim().split("\n")).toHaveLength(1);
+    expect(Object.keys(r.json)).toEqual(["ok", "result"]);
+    expect(r.json).toEqual({ ok: true, result: DOC_OUT });
     expect(r.err).toBe("");
   });
 
-  it("with --json wraps the document in the usual envelope", async () => {
-    const r = await cli(["export", "--json"], { reply: () => ({ body: DOC_OUT }) });
-    expect(r.json).toEqual({ ok: true, result: DOC_OUT });
+  it("with -o text prints the bare document, which can be redirected to a file", async () => {
+    const r = await cli(["export", "-o", "text"], { reply: () => ({ body: DOC_OUT }) });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out)).toEqual(DOC_OUT);
   });
 
-  it("-o file.yaml writes YAML that reads back to the same document", async () => {
-    const r = await cli(["export", "-o", "out.yaml"], { reply: () => ({ body: DOC_OUT }) });
+  it("-f file.yaml writes YAML that reads back to the same document", async () => {
+    const r = await cli(["export", "-f", "out.yaml", "-o", "text"], { reply: () => ({ body: DOC_OUT }) });
     expect(r.code).toBe(0);
     expect(r.out.trim()).toBe("Wrote out.yaml (1 section).");
     expect(parseYaml(r.wrote["out.yaml"]!, { schema: "core" })).toEqual(DOC_OUT);
     expect(r.wrote["out.yaml"]).not.toContain("{");
   });
 
-  it("-o file.yml is YAML too, and any other name is JSON", async () => {
-    const yml = await cli(["export", "-o", "out.yml"], { reply: () => ({ body: DOC_OUT }) });
+  it("-f file.yml is YAML too, and any other name is JSON", async () => {
+    const yml = await cli(["export", "-f", "out.yml"], { reply: () => ({ body: DOC_OUT }) });
     expect(parseYaml(yml.wrote["out.yml"]!, { schema: "core" })).toEqual(DOC_OUT);
-    const json = await cli(["export", "-o", "out.json"], { reply: () => ({ body: DOC_OUT }) });
+    const json = await cli(["export", "-f", "out.json"], { reply: () => ({ body: DOC_OUT }) });
     expect(JSON.parse(json.wrote["out.json"]!)).toEqual(DOC_OUT);
     expect(json.wrote["out.json"]!.endsWith("\n")).toBe(true);
   });
 
-  it("with -o and --json reports where it wrote, in a fixed shape", async () => {
-    const r = await cli(["export", "-o", "out.yaml", "--json"], { reply: () => ({ body: DOC_OUT }) });
+  it("with -f the envelope names the file, in a fixed shape", async () => {
+    const r = await cli(["export", "-f", "out.yaml"], { reply: () => ({ body: DOC_OUT }) });
+    expect(Object.keys(r.json)).toEqual(["ok", "result"]);
     expect(Object.keys(r.json.result)).toEqual(["written", "sections", "withheld", "gaps"]);
     expect(r.json.result).toEqual({ written: "out.yaml", sections: ["contentTypes"], withheld: ["tenants"], gaps: { roles: ["a stored secret"] } });
   });
@@ -297,22 +361,17 @@ describe("barako export", () => {
     expect((await cli(["export", "--types", " , "])).code).toBe(1);
   });
 
-  it("keeps --output as the format: --output json on export is the envelope", async () => {
-    const r = await cli(["export", "--output", "json"], { reply: () => ({ body: DOC_OUT }) });
-    expect(r.json.ok).toBe(true);
-  });
-
   it("writes no file when the server refuses", async () => {
-    const r = await cli(["export", "-o", "out.yaml"], { reply: () => ({ status: 403, body: { title: "Forbidden", errors: { capability: ["manage_config is required"] } } }) });
+    const r = await cli(["export", "-f", "out.yaml"], { reply: () => ({ status: 403, body: { title: "Forbidden", errors: { capability: ["manage_config is required"] } } }) });
     expect(r.code).toBe(5);
-    expect(r.err).toContain("An API key cannot hold manage_config.");
+    expect(r.json.error.message).toContain("These routes need a user token with manage_config, not an API key.");
     expect(r.wrote).toEqual({});
   });
 
   it("reports a file it cannot write", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(DOC_OUT)));
     const err: string[] = [];
-    const code = await run(["export", "-o", "/nope/out.yaml"], ENV, {
+    const code = await run(["export", "-f", "/nope/out.yaml"], ENV, {
       readFile: () => "",
       writeFile: () => {
         throw new Error("EACCES");
@@ -326,14 +385,14 @@ describe("barako export", () => {
 
 describe("a file that cannot be used", () => {
   it("a missing file is a usage error, exit 1, and nothing is sent", async () => {
-    const r = await cli(["plan", "-f", "nope.yaml"], { files: FILES });
+    const r = await cli(["plan", "-f", "nope.yaml", "-o", "text"], { files: FILES });
     expect(r.code).toBe(1);
     expect(r.calls).toHaveLength(0);
     expect(r.err).toContain("error (usage): Cannot read the file nope.yaml.");
   });
 
   it("invalid JSON is exit 2 and never echoes the content", async () => {
-    const r = await cli(["apply", "-f", "bad.json", "--json"], { files: { "bad.json": '{\n  "version": 1,\n  "token": bcms_secretvalue\n}' } });
+    const r = await cli(["apply", "-f", "bad.json"], { files: { "bad.json": '{\n  "version": 1,\n  "token": bcms_secretvalue\n}' } });
     expect(r.code).toBe(2);
     expect(r.calls).toHaveLength(0);
     expect(r.json.error.code).toBe("validation");
@@ -342,27 +401,27 @@ describe("a file that cannot be used", () => {
   });
 
   it("invalid YAML is exit 2", async () => {
-    const r = await cli(["plan", "-f", "bad.yaml"], { files: { "bad.yaml": "version: 1\ncontentTypes: [unclosed\n" } });
+    const r = await cli(["plan", "-f", "bad.yaml", "-o", "text"], { files: { "bad.yaml": "version: 1\ncontentTypes: [unclosed\n" } });
     expect(r.code).toBe(2);
     expect(r.calls).toHaveLength(0);
     expect(r.err).toMatch(/^error \(validation\): bad\.yaml is not valid YAML \(line \d+, column \d+: [A-Z_]+\)\.\n$/);
   });
 
   it("a .json file is not read as YAML", async () => {
-    const r = await cli(["plan", "-f", "a.json"], { files: { "a.json": "version: 1\n" } });
+    const r = await cli(["plan", "-f", "a.json", "-o", "text"], { files: { "a.json": "version: 1\n" } });
     expect(r.code).toBe(2);
     expect(r.err).toContain("a.json is not valid JSON");
   });
 
   it("a name with no known extension that is neither says so", async () => {
-    const r = await cli(["plan", "-f", "a.txt"], { files: { "a.txt": "a: [1\nb: }{" } });
+    const r = await cli(["plan", "-f", "a.txt", "-o", "text"], { files: { "a.txt": "a: [1\nb: }{" } });
     expect(r.code).toBe(2);
     expect(r.err).toContain("a.txt is neither valid JSON nor valid YAML");
   });
 
   it("a file that is not an object is exit 2", async () => {
     for (const [name, text] of [["list.yaml", "- a\n- b\n"], ["num.json", "3"], ["empty.yaml", ""], ["null.json", "null"]] as const) {
-      const r = await cli(["plan", "-f", name], { files: { [name]: text } });
+      const r = await cli(["plan", "-f", name, "-o", "text"], { files: { [name]: text } });
       expect(r.code, name).toBe(2);
       expect(r.err, name).toContain(`${name} must hold a configuration document`);
     }
@@ -372,14 +431,14 @@ describe("a file that cannot be used", () => {
 describe("a refusal from core", () => {
   it("a 409 problem detail prints its title and errors, exit 3", async () => {
     const body = { type: "about:blank", title: "Conflict", status: 409, errors: { contentTypes: ["The type post changed while it was applied."] } };
-    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 409, body }) });
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body }) });
     expect(r.code).toBe(3);
     expect(r.err).toBe("error (conflict): Conflict contentTypes: The type post changed while it was applied.\n");
   });
 
   it("a 422 problem detail prints its title and errors, exit 2", async () => {
     const body = { title: "Unprocessable Entity", detail: "The document breaks a rule.", errors: ["version must be 1", { message: "roles is empty" }] };
-    const r = await cli(["apply", "-f", "cms.json", "--json"], { files: FILES, reply: () => ({ status: 422, body }) });
+    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 422, body }) });
     expect(r.code).toBe(2);
     expect(r.json.error).toEqual({
       code: "rule",
@@ -391,7 +450,7 @@ describe("a refusal from core", () => {
 
   it("a 409 on a changed record prints the conflicts of the plan, not the destructive hint", async () => {
     const plan = { ...PLAN_DESTRUCTIVE, sections: [{ ...PLAN_DESTRUCTIVE.sections[0], conflicts: ["post is being changed by another write"] }] };
-    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive"], { files: FILES, reply: () => ({ status: 409, body: plan }) });
+    const r = await cli(["apply", "-f", "cms.json", "--allow-destructive", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body: plan }) });
     expect(r.code).toBe(3);
     expect(r.err).toContain("error (conflict): The server refused the change. contentTypes: post is being changed by another write");
     expect(r.err).not.toContain("holds destructive changes");
@@ -399,14 +458,14 @@ describe("a refusal from core", () => {
 
   it("a 400 for a document core cannot read lists its errors, exit 2", async () => {
     const body = { applied: false, errors: ["The document declares no version. This server reads version 1: add \"version\": 1."], refusals: [], sections: [] };
-    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 400, body }) });
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 400, body }) });
     expect(r.code).toBe(2);
-    expect(r.err).toBe("error (validation): The server could not read the document. The document declares no version. This server reads version 1: add \"version\": 1.\n");
+    expect(r.err).toBe("error (validation): The document cannot be applied. The document declares no version. This server reads version 1: add \"version\": 1.\n");
   });
 
   it("a 403 lists what the key may not do, exit 5", async () => {
     const body = { applied: false, errors: [], refusals: ["roles: manage_roles is required"], sections: [] };
-    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 403, body }) });
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 403, body }) });
     expect(r.code).toBe(5);
     expect(r.err).toContain("roles: manage_roles is required");
   });
@@ -424,12 +483,13 @@ describe("a refusal from core", () => {
 });
 
 describe("the command list", () => {
-  it("names the three commands and the -f and -o short flags", async () => {
+  it("names the three commands and the -f short flag, and leaves -o to --output", async () => {
     const r = await cli(["commands"]);
     const byName = Object.fromEntries(r.json.result.commands.map((c: { name: string; args: { name: string; short?: string }[] }) => [c.name, c.args]));
     expect(byName.plan.find((a: { name: string }) => a.name === "file").short).toBe("f");
-    expect(byName.apply.map((a: { name: string }) => a.name)).toEqual(["file", "allow-destructive", "json"]);
-    expect(byName.export.find((a: { name: string }) => a.name === "out").short).toBe("o");
+    expect(byName.apply.map((a: { name: string }) => a.name)).toEqual(["file", "allow-destructive"]);
+    expect(byName.export.find((a: { name: string }) => a.name === "file").short).toBe("f");
+    expect(r.json.result.globals.find((g: { name: string }) => g.name === "output").short).toBe("o");
     expect(r.json.result.globals.map((g: { name: string }) => g.name)).toEqual(["url", "key-file", "allow-http", "output"]);
   });
 });

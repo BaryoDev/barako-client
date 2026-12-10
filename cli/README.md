@@ -144,17 +144,20 @@ naming the resource and the key.
 `plan`, `apply` and `export` drive core's config engine (`/api/config/plan`, `/api/config/apply`, `/api/config/export`). A document is an object with `version` and one key per section, as `export` writes it.
 
 ```bash
-barako export -o cms.yaml          # YAML for .yaml and .yml, JSON for any other name, JSON on stdout
+barako export -f cms.yaml          # YAML for .yaml and .yml, JSON for any other name
+barako export -o text > cms.json   # or the bare document on stdout
 barako plan -f cms.yaml            # what would change, nothing is written
 barako apply -f cms.yaml           # all of it or none
 barako apply -f cms.yaml --allow-destructive
 ```
 
-- `-f` reads YAML for `.yaml` and `.yml`, JSON for `.json`, and tries JSON then YAML for any other name. A missing file exits 1, a file that does not parse exits 2.
-- Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is shown, nothing is applied, and the exit code is 3.
-- `export` takes `--sections a,b` and `--types post,page`. On `export`, `-o` is the output file, and `--output json|text` still picks the format.
-- Output is text. `--json` prints one line, `{"ok":true,"result":...}`, with the plan as `applied`, `hasDestructiveChanges`, `isEmpty`, `errors`, `refusals` and `sections` (each with `section`, `changes`, `errors`, `refusals`, `conflicts`, `notes`; each change with `key`, `kind` of `create`, `change` or `destructive`, `summary` and `details`). A refusal from core (400, 403, 409, 422) exits 2, 5, 3 and 2, and prints the server's title and errors.
-- Core gives `manage_config` to a signed-in user, not to an API key (`cap:manage_config` is refused). Set `BARAKO_API_KEY` to that user's token. A 403 says so.
+- Output is the usual envelope, `{"ok":true,"result":...}`, and `-o text` gives text. On `export`, `-f` names the output file (not `-o`, which stays the global `--output`), and the result is `{written, sections, withheld, gaps}`.
+- On `plan` and `apply`, `-f` reads YAML for `.yaml` and `.yml`, JSON for `.json`, and tries JSON then YAML for any other name. A missing file exits 1, a file that does not parse exits 2.
+- The plan is `applied`, `hasDestructiveChanges`, `isEmpty`, `errors`, `refusals` and `sections` (each with `section`, `changes`, `errors`, `refusals`, `conflicts`, `notes`; each change with `key`, `kind` of `create`, `change` or `destructive`, `summary` and `details`).
+- `plan` exits 2 when the document or a section holds an error, 3 when a section has a conflict, 5 when it holds a refusal, and otherwise 0, destructive changes included. The failure is the usual error envelope with the plan in `details`.
+- Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is refused with code `conflict` and exit 3, nothing is applied, and the message names `--allow-destructive`.
+- `export` takes `--sections a,b` and `--types post,page`.
+- Core gives `manage_config` to a signed-in user, not to an API key (it refuses `cap:manage_config`). Set `BARAKO_API_KEY` to that user's token. A 403 says so.
 - Needs `@baryodev/barako-client` 0.8.0 or later for the config calls, and a core with the config routes (6.0).
 
 ## Local stack

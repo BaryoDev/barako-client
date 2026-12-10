@@ -25,6 +25,16 @@ Do these in order.
    Exit 3 means someone else changed it. Run `content get` again, then decide.
 6. `barako content publish <id>`. Then `content get <id>` to confirm the status.
 
+## Apply a configuration document
+
+`barako plan -f <file>`, `barako apply -f <file>` and `barako export` read and write the instance's configuration as one document (YAML for `.yaml` and `.yml`, JSON otherwise). They need a user token with `manage_config`, not an API key: core refuses an API key on these routes with exit 5. Put that token in `BARAKO_API_KEY`.
+
+1. `barako export -f current.yaml` to start from what the instance holds.
+2. `barako plan -f cms.yaml`. Nothing is written. `result.sections[].changes[]` each have `key`, `kind` (`create`, `change` or `destructive`), `summary` and `details`. Exit 2 means the document or a section holds an error, so fix it from `error.message` and `error.details`. Exit 3 means a record changed, so plan again.
+3. Show the plan to the user. If `result.hasDestructiveChanges` is true, say what is destroyed.
+4. `barako apply -f cms.yaml`. All of it or none. Exit 3 with a message naming `--allow-destructive` means the plan holds a destructive change and nothing was applied. Run `--allow-destructive` only when the user agreed to those changes.
+5. `barako plan -f cms.yaml` again. `result.isEmpty` is true when the instance matches.
+
 ## Rules
 
 - Take a post down with `barako content archive <id>`. Bring it back with `content restore <id>`.

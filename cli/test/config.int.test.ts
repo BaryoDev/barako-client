@@ -106,7 +106,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
   it("exports to a YAML file, applies it to the fresh instance, and a second plan is empty", async (ctx) => {
     if (!supported) ctx.skip();
 
-    const exported = await barako(SOURCE, sourceToken, ["export", "-o", file(), "--json"]);
+    const exported = await barako(SOURCE, sourceToken, ["export", "-f", file()]);
     expect(exported.code, exported.stderr).toBe(0);
     expect(Object.keys(exported.json.result)).toEqual(["written", "sections", "withheld", "gaps"]);
     expect(exported.json.result.sections).toContain("contentTypes");
@@ -114,24 +114,24 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     expect(readFileSync(file(), "utf8")).toMatch(/^version: 1$/m);
 
     // The fresh instance lacks the blog types, so the first plan holds changes and changes nothing.
-    const before = await barako(FRESH, freshToken, ["plan", "-f", file(), "--json"]);
+    const before = await barako(FRESH, freshToken, ["plan", "-f", file()]);
     expect(before.code, before.stderr).toBe(0);
     expect(before.json.result.applied).toBe(false);
     expect(before.json.result.isEmpty).toBe(false);
     expect(before.json.result.hasDestructiveChanges).toBe(false);
 
-    const applied = await barako(FRESH, freshToken, ["apply", "-f", file(), "--json"]);
+    const applied = await barako(FRESH, freshToken, ["apply", "-f", file()]);
     expect(applied.code, applied.stderr).toBe(0);
     expect(applied.json.result.applied).toBe(true);
 
-    const after = await barako(FRESH, freshToken, ["plan", "-f", file(), "--json"]);
+    const after = await barako(FRESH, freshToken, ["plan", "-f", file()]);
     expect(after.code, after.stderr).toBe(0);
     expect(after.json.result.isEmpty).toBe(true);
     expect(after.json.result.errors).toEqual([]);
     for (const section of after.json.result.sections) expect(section.changes, section.section).toEqual([]);
 
     // The text form says the same.
-    const text = await barako(FRESH, freshToken, ["plan", "-f", file()]);
+    const text = await barako(FRESH, freshToken, ["plan", "-f", file(), "-o", "text"]);
     expect(text.code).toBe(0);
     expect(text.stdout.trim()).toBe("Nothing to change.");
   }, 120_000);
@@ -143,7 +143,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     const b = await barako(FRESH, freshToken, ["export", "--sections", "contentTypes"]);
     expect(a.code, a.stderr).toBe(0);
     expect(b.code, b.stderr).toBe(0);
-    const [source, fresh] = [JSON.parse(a.stdout), JSON.parse(b.stdout)];
+    const [source, fresh] = [JSON.parse(a.stdout).result, JSON.parse(b.stdout).result];
     expect(Object.keys(source.contentTypes ?? {}).length).toBeGreaterThan(0);
     expect(fresh.contentTypes).toEqual(source.contentTypes);
   }, 60_000);
@@ -152,9 +152,9 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     if (!supported) ctx.skip();
 
     const name = join(tmp, `config-${randomBytes(3).toString("hex")}.json`);
-    const exported = await barako(SOURCE, sourceToken, ["export", "-o", name, "--sections", "contentTypes", "--json"]);
+    const exported = await barako(SOURCE, sourceToken, ["export", "-f", name, "--sections", "contentTypes"]);
     expect(exported.code, exported.stderr).toBe(0);
-    const again = await barako(FRESH, freshToken, ["plan", "-f", name, "--json"]);
+    const again = await barako(FRESH, freshToken, ["plan", "-f", name]);
     expect(again.code, again.stderr).toBe(0);
     expect(again.json.result.isEmpty).toBe(true);
 
@@ -162,7 +162,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     future.version = 999;
     const futureFile = join(tmp, "future.json");
     writeFileSync(futureFile, JSON.stringify(future));
-    const refused = await barako(FRESH, freshToken, ["plan", "-f", futureFile, "--json"]);
+    const refused = await barako(FRESH, freshToken, ["plan", "-f", futureFile]);
     expect(refused.code).toBe(2);
     expect(refused.json.error.code).toBe("validation");
     expect(refused.json.error.message).toContain("version");

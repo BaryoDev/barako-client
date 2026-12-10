@@ -5,7 +5,7 @@ export interface ArgSpec {
   kind: "positional" | "flag";
   type: "string" | "boolean" | "number" | "string[]";
   required?: boolean;
-  /** One letter, for a flag. A command that takes `o` here has it instead of the global `--output`. */
+  /** One letter, for a flag. */
   short?: string;
   description: string;
 }
@@ -49,9 +49,7 @@ export interface Command {
   usesResources?: boolean;
   /** True when the command writes its own output, so the CLI prints nothing on success. */
   silent?: boolean;
-  /** True when the command prints text unless `--json` (or `-o json`) is given. It needs `text`. */
-  humanDefault?: boolean;
-  /** The text printed for a result in text mode, instead of indented JSON. */
+  /** The text printed for a result with `-o text`, instead of indented JSON. */
   text?(result: unknown): string;
   run(ctx: RunContext, args: Record<string, unknown>): Promise<unknown>;
 }

@@ -68,11 +68,8 @@ function findCommand(argv: string[]): { command: Command; rest: string[] } | und
 
 function parseCommandArgs(command: Command, rest: string[]): Record<string, unknown> {
   const options: Record<string, { type: "string" | "boolean"; multiple?: boolean; short?: string }> = {};
-  const taken = new Set(command.args.map((a) => a.short).filter((x): x is string => x !== undefined));
   for (const g of GLOBAL_OPTIONS) {
-    // A command that takes the letter keeps the long global option only.
-    const short = g.short !== undefined && !taken.has(g.short) ? g.short : undefined;
-    options[g.name] = { type: g.type === "boolean" ? "boolean" : "string", ...(short ? { short } : {}) };
+    options[g.name] = { type: g.type === "boolean" ? "boolean" : "string", ...(g.short ? { short: g.short } : {}) };
   }
   for (const a of command.args) {
     if (a.kind !== "flag") continue;
@@ -204,7 +201,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
     if (output !== undefined && output !== "json" && output !== "text") {
       throw new CliError("usage", `Unknown output format "${output}". Use json or text.`);
     }
-    format = output ?? (found.command.humanDefault && found.command.text && args.json !== true ? "text" : "json");
+    format = output ?? "json";
     let fileResources: ResourceDefinition[] | undefined;
     if (found.command.usesResources) {
       const flagged = typeof args.resources === "string" ? args.resources : undefined;
