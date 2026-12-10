@@ -147,7 +147,7 @@ naming the resource and the key.
 barako export -f cms.yaml          # YAML for .yaml and .yml, JSON for any other name
 barako export -o text > cms.json   # or the bare document on stdout
 barako plan -f cms.yaml            # what would change, nothing is written
-barako apply -f cms.yaml           # all of it or none
+barako apply -f cms.yaml --expect <hash>   # all of it or none, only the document that was planned
 barako apply -f cms.yaml --allow-destructive
 ```
 
@@ -155,6 +155,8 @@ barako apply -f cms.yaml --allow-destructive
 - On `plan` and `apply`, `-f` reads YAML for `.yaml` and `.yml`, JSON for `.json`, and tries JSON then YAML for any other name. A missing file exits 1, a file that does not parse exits 2.
 - The plan is `applied`, `hasDestructiveChanges`, `isEmpty`, `errors`, `refusals` and `sections` (each with `section`, `changes`, `errors`, `refusals`, `conflicts`, `notes`; each change with `key`, `kind` of `create`, `change` or `destructive`, `summary` and `details`).
 - `plan` exits 2 when the document or a section holds an error, 3 when a section has a conflict, 5 when it holds a refusal, and otherwise 0, destructive changes included. The failure is the usual error envelope with the plan in `details`.
+- `plan` ends its result with `hash`, the SHA-256 of the document it sent as canonical JSON (keys in order, no spaces), so the same document gives the same hash in YAML or JSON. `apply --expect <hash>` refuses, with exit 3 and nothing sent, a file that hashes differently, so a file edited after the plan cannot carry an unreviewed change. The result of `apply` carries the hash too.
+- Aliases are limited: 100 references, 200 levels of nesting once resolved, a loop is refused, and the resolved document may not pass 10 MB. A YAML key that is a collection or an alias is refused, and `1` and `"1"` count as one key.
 - Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is refused with code `conflict` and exit 3, nothing is applied, and the message names `--allow-destructive`.
 - `export` takes `--sections a,b` and `--types post,page`. `-f` writes a temporary file next to the target (mode 0600) and renames it over the target, so a crash leaves no partial file and an existing file ends private. A symlink at the target is refused. With `-o text` it also prints which sections were withheld and how many gaps the export has, so a partial export is not mistaken for a whole one.
 - A file over 10 MB is refused (exit 2) before it is read. YAML with an unknown tag, JSON or YAML with a repeated key, and a document nested past 200 levels are refused with exit 2.
@@ -315,12 +317,13 @@ With `-o text` the output is indented JSON on success and one `error (code): mes
 The suite in `cli/test` runs the built CLI against a real server. It is skipped when `BARAKO_URL` is not set.
 
 ```bash
+export BARAKO_CMS_TAG=5.9.0   # the core image tag, for compose and for the suite
 docker compose -f cli/test/compose.yml up -d
 BARAKO_URL=http://127.0.0.1:5188 BARAKO_FRESH_URL=http://127.0.0.1:5189 npm run test:int
 docker compose -f cli/test/compose.yml down -v
 ```
 
-`BARAKO_FRESH_URL` is a second instance with its own database. Without it the config round trip test is skipped. The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag.
+`BARAKO_FRESH_URL` is a second instance with its own database. Without it the config round trip test is skipped. The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag. The config round trip test reads it too: it skips only on `5.9.0`, which predates the config routes, and fails on any other tag when the route answers 404. It also skips while the built CLI loads a client older than 0.8.0.
 
 ## License
 

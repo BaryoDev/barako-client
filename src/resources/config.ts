@@ -7,9 +7,10 @@ export interface ConfigResource {
    *  it. Needs the `manage_config` capability. A section the key may not read is named under
    *  `withheld` and left out. */
   export(opts?: ConfigExportOptions & CallOptions): Promise<ConfigDocument>;
-  /** What applying a document would change (POST /api/config/plan). Writes nothing. A document the
-   *  server cannot read, or a change the key may not make, rejects with `BarakoError` 400 or 403 and
-   *  the plan as `body`. */
+  /** What applying a document would change (POST /api/config/plan). Writes nothing. Core answers 200 even
+   *  when the plan cannot be applied: read `errors`, `refusals` and each section's `errors`, `refusals`
+   *  and `conflicts` in the plan. It rejects with `BarakoError` only for a document it cannot read at all
+   *  (400) or a caller who may not plan (403), with the plan as `body`. */
   plan(document: ConfigDocument, opts?: CallOptions): Promise<ConfigPlan>;
   /** Converge the tenant to a document, all of it or none (POST /api/config/apply). A plan with a
    *  destructive change is refused with 409 unless `allowDestructive` is true. Every refusal (400, 403

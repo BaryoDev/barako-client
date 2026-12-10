@@ -6,9 +6,9 @@ import { CliError } from "./output";
 export const MAX_CONFIG_BYTES = 10 * 1024 * 1024;
 
 /** Stops a file over the limit, before it is read when the size is known from a stat. */
-export function checkConfigSize(path: string, bytes: number): void {
+export function checkConfigSize(path: string, bytes: number, what = ""): void {
   if (bytes > MAX_CONFIG_BYTES) {
-    throw new CliError("validation", `${path} is ${(bytes / 1024 / 1024).toFixed(1)} MB, over the ${MAX_CONFIG_BYTES / 1024 / 1024} MB limit for a configuration file.`);
+    throw new CliError("validation", `${path} is ${(bytes / 1024 / 1024).toFixed(1)} MB${what}, over the ${MAX_CONFIG_BYTES / 1024 / 1024} MB limit for a configuration file.`);
   }
 }
 
@@ -82,16 +82,14 @@ function checkTree(path: string, doc: Document.Parsed, lines: LineCounter): void
       const seen = new Set<string>();
       for (const pair of node.items) {
         const key = pair.key;
-        if (isScalar(key)) {
-          const id = `${typeof key.value}:${String(key.value)}`;
-          if (seen.has(id)) {
-            const at = key.range ? lines.linePos(key.range[0]) : undefined;
-            throw new CliError("validation", `${path} holds a key more than once${at ? ` (line ${at.line}, column ${at.col})` : ""}.`);
-          }
-          seen.add(id);
-        } else if (isNode(key)) {
-          children.push(key);
-        }
+        const at = isNode(key) && key.range ? lines.linePos(key.range[0]) : undefined;
+        const where = at ? ` (line ${at.line}, column ${at.col})` : "";
+        // The property name the CLI will send is the string of the resolved key, so `1` and "1" are one
+        // key. A collection or an alias as a key has no plain name, and is refused.
+        if (!isScalar(key)) throw new CliError("validation", `${path} uses a key that is not a plain value${where}.`);
+        const id = String(key.value);
+        if (seen.has(id)) throw new CliError("validation", `${path} holds a key more than once${where}.`);
+        seen.add(id);
         if (isNode(pair.value)) children.push(pair.value);
       }
     } else {
@@ -109,7 +107,35 @@ function parseYamlText(path: string, text: string): unknown {
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) throw problem;
   checkTree(path, doc, lines);
-  return doc.toJS();
+  let value: unknown;
+  try {
+    value = doc.toJS({ maxAliasCount: MAX_ALIAS_COUNT });
+  } catch (err) {
+    // The parser's own stop on an alias that expands to too much.
+    if (err instanceof ReferenceError) throw new CliError("validation", `${path} expands its aliases to more than the limit allows.`);
+    throw err;
+  }
+  checkResolved(path, value);
+  return value;
+}
+
+/** How many alias references the parser resolves, counting what each expands to. */
+const MAX_ALIAS_COUNT = 100;
+
+/** Walks the value the aliases resolved to. The syntax tree is shallow where an alias reaches a deep
+ *  node, and an alias to a parent makes a loop, so depth and loops are checked here too. At most
+ *  MAX_DEPTH calls deep, so the recursion is safe. */
+function checkResolved(path: string, value: unknown): void {
+  const above = new Set<object>();
+  const visit = (v: unknown, depth: number): void => {
+    if (typeof v !== "object" || v === null) return;
+    if (above.has(v)) throw new CliError("validation", `${path} holds a loop: an alias that points at a collection it is inside.`);
+    if (depth > MAX_DEPTH) throw tooDeep(path);
+    above.add(v);
+    for (const child of Array.isArray(v) ? v : Object.values(v)) visit(child, depth + 1);
+    above.delete(v);
+  };
+  visit(value, 1);
 }
 
 /** JSON.parse keeps the last of a repeated key without a word. Valid JSON is also YAML, so the same text
@@ -176,4 +202,21 @@ export function parseConfigText(path: string, text: string): ConfigDocument {
 export function formatConfig(doc: ConfigDocument, path?: string): string {
   if (path !== undefined && isYamlPath(path)) return stringifyYaml(doc, { schema: "core", lineWidth: 0 });
   return JSON.stringify(doc, null, 2) + "\n";
+}
+
+/** The document as compact JSON with every object's keys in order, so the same document gives the same
+ *  text whatever order a file wrote its keys in. */
+export function canonicalJson(doc: ConfigDocument): string {
+  const sorted = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sorted);
+    if (typeof v === "object" && v !== null) {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(v).sort()) {
+        Object.defineProperty(out, k, { value: sorted((v as Record<string, unknown>)[k]), enumerable: true, writable: true, configurable: true });
+      }
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(sorted(doc));
 }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { parse as parseYaml } from "yaml";
 import { run } from "../main";
 
@@ -18,7 +19,7 @@ interface Reply {
 }
 
 /** Runs the CLI end to end against a fake fetch that records every request. */
-async function cli(argv: string[], opts: { files?: Record<string, string>; sizes?: Record<string, number>; reply?: (call: Call) => Reply } = {}) {
+async function cli(argv: string[], opts: { env?: Record<string, string>; files?: Record<string, string>; sizes?: Record<string, number>; reply?: (call: Call) => Reply } = {}) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const call: Call = { method: init.method ?? "GET", url, body: init.body === undefined ? undefined : JSON.parse(init.body as string) };
@@ -31,7 +32,7 @@ async function cli(argv: string[], opts: { files?: Record<string, string>; sizes
   const stdout: string[] = [];
   const stderr: string[] = [];
   const reads: string[] = [];
-  const code = await run(argv, ENV, {
+  const code = await run(argv, { ...ENV, ...opts.env }, {
     readFile: (p) => {
       reads.push(p);
       if (!(p in files)) throw new Error("ENOENT");
@@ -129,7 +130,7 @@ describe("barako plan", () => {
     expect(r.out.trim().split("\n")).toHaveLength(1);
     expect(Object.keys(r.json)).toEqual(["ok", "result"]);
     const plan = r.json.result;
-    expect(Object.keys(plan)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections"]);
+    expect(Object.keys(plan)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections", "hash"]);
     expect(Object.keys(plan.sections[0])).toEqual(["section", "changes", "errors", "refusals", "conflicts", "notes"]);
     expect(Object.keys(plan.sections[0].changes[0])).toEqual(["key", "kind", "summary", "details"]);
     expect(plan.hasDestructiveChanges).toBe(true);
@@ -140,7 +141,7 @@ describe("barako plan", () => {
   it("fills a shape core left short, so the keys never vary", async () => {
     const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: { sections: [{ section: "roles", changes: [{ key: "editor", kind: "destructive" }] }] } }) });
     const plan = r.json.result;
-    expect(Object.keys(plan)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections"]);
+    expect(Object.keys(plan)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections", "hash"]);
     expect(plan.hasDestructiveChanges).toBe(true);
     expect(plan.sections[0]).toEqual({ section: "roles", changes: [{ key: "editor", kind: "destructive", summary: "", details: [] }], errors: [], refusals: [], conflicts: [], notes: [] });
   });
@@ -245,7 +246,7 @@ describe("barako apply", () => {
     expect(r.code).toBe(0);
     expect(r.out.trim().split("\n")).toHaveLength(1);
     expect(Object.keys(r.json)).toEqual(["ok", "result"]);
-    expect(Object.keys(r.json.result)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections"]);
+    expect(Object.keys(r.json.result)).toEqual(["applied", "hasDestructiveChanges", "isEmpty", "errors", "refusals", "sections", "hash"]);
     expect(Object.keys(r.json.result.sections[0].changes[0])).toEqual(["key", "kind", "summary", "details"]);
     expect(r.json.result.applied).toBe(true);
   });
@@ -613,9 +614,162 @@ describe("the command list", () => {
     const r = await cli(["commands"]);
     const byName = Object.fromEntries(r.json.result.commands.map((c: { name: string; args: { name: string; short?: string }[] }) => [c.name, c.args]));
     expect(byName.plan.find((a: { name: string }) => a.name === "file").short).toBe("f");
-    expect(byName.apply.map((a: { name: string }) => a.name)).toEqual(["file", "allow-destructive"]);
+    expect(byName.apply.map((a: { name: string }) => a.name)).toEqual(["file", "expect", "allow-destructive"]);
     expect(byName.export.find((a: { name: string }) => a.name === "file").short).toBe("f");
     expect(r.json.result.globals.find((g: { name: string }) => g.name === "output").short).toBe("o");
     expect(r.json.result.globals.map((g: { name: string }) => g.name)).toEqual(["url", "key-file", "allow-http", "output"]);
+  });
+});
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const DOC_HASH = sha('{"contentTypes":{"post":{"fields":[{"name":"Title","type":"text"}]}},"version":1}');
+
+describe("the document hash and apply --expect", () => {
+  it("plan returns the SHA-256 of the canonical document, last in the result, whatever the key order or format", async () => {
+    const reordered = '{"version":1,"contentTypes":{"post":{"fields":[{"type":"text","name":"Title"}]}}}';
+    for (const [name, text] of [["cms.json", FILES["cms.json"]], ["cms.yaml", FILES["cms.yaml"]], ["re.json", reordered]] as const) {
+      const r = await cli(["plan", "-f", name], { files: { [name]: text }, reply: () => ({ body: EMPTY_PLAN }) });
+      expect(r.json.result.hash, name).toBe(DOC_HASH);
+      expect(Object.keys(r.json.result).at(-1)).toBe("hash");
+    }
+    const other = await cli(["plan", "-f", "o.json"], { files: { "o.json": '{"version":1}' }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(other.json.result.hash).not.toBe(DOC_HASH);
+  });
+
+  it("the text of a plan prints the hash and how to use it", async () => {
+    const r = await cli(["plan", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ body: PLAN_ONE }) });
+    expect(r.out).toContain(`Document hash: ${DOC_HASH} (apply --expect <hash> applies only this document)`);
+  });
+
+  it("apply --expect with the planned hash sends the document", async () => {
+    const r = await cli(["apply", "-f", "cms.json", "--expect", DOC_HASH.toUpperCase()], { files: FILES, reply: () => ({ body: { ...PLAN_ONE, applied: true } }) });
+    expect(r.code).toBe(0);
+    expect(r.calls).toHaveLength(1);
+    expect(r.json.result.hash).toBe(DOC_HASH);
+  });
+
+  it("apply --expect refuses a file that changed since the plan: exit 3, conflict, nothing sent", async () => {
+    const changed = JSON.stringify({ ...DOC, contentTypes: { post: { fields: [] }, page: {} } });
+    const r = await cli(["apply", "-f", "cms.json", "--expect", DOC_HASH, "--allow-destructive"], { files: { "cms.json": changed } });
+    expect(r.code).toBe(3);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.code).toBe("conflict");
+    expect(r.json.error.message).toContain(`--expect is ${DOC_HASH}`);
+    expect(r.json.error.message).toContain("Run plan again");
+    expect(r.json.error.details).toEqual({ expected: DOC_HASH, actual: sha('{"contentTypes":{"page":{},"post":{"fields":[]}},"version":1}') });
+  });
+
+  it("apply --expect needs a hash as plan printed it", async () => {
+    const r = await cli(["apply", "-f", "cms.json", "--expect", "abc"], { files: FILES });
+    expect(r.code).toBe(1);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.code).toBe("usage");
+  });
+
+  it("without --expect apply sends whatever the file holds", async () => {
+    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ body: { ...PLAN_ONE, applied: true } }) });
+    expect(r.calls).toHaveLength(1);
+  });
+});
+
+describe("aliases, loops and keys in YAML", () => {
+  const rejects = async (text: string, message: RegExp, file = "a.yaml") => {
+    const r = await cli(["plan", "-f", file], { files: { [file]: text } });
+    expect(r.code, text).toBe(2);
+    expect(r.calls, text).toHaveLength(0);
+    expect(r.json.error.message, text).toMatch(message);
+  };
+
+  it("an alias bomb is refused by the alias limit, exit 2", async () => {
+    const layers = ["a: &a [" + Array(9).fill("lol").join(",") + "]"];
+    let prev = "a";
+    for (const n of ["b", "c", "d", "e", "f", "g", "h", "i"]) {
+      layers.push(`${n}: &${n} [${Array(9).fill("*" + prev).join(",")}]`);
+      prev = n;
+    }
+    await rejects("version: 1\n" + layers.join("\n") + "\n", /expands its aliases to more than the limit allows/);
+  });
+
+  it("aliases that stay under the limit but expand past 10 MB are refused once serialized", async () => {
+    const big = "x".repeat(1024 * 1024);
+    const text = `version: 1\nbase: &s "${big}"\n` + Array.from({ length: 11 }, (_, i) => `copy${i}: *s`).join("\n") + "\n";
+    expect(text.length).toBeLessThan(10 * 1024 * 1024);
+    await rejects(text, /MB once its aliases are expanded, over the 10 MB limit/);
+  });
+
+  it("120 levels and 120 more through an alias are 240 resolved levels, refused as too deep", async () => {
+    const text = `version: 1\na: &a ${"[".repeat(119)}x${"]".repeat(119)}\nb: ${"[".repeat(119)}*a${"]".repeat(119)}\n`;
+    await rejects(text, /^a\.yaml is nested more than 200 levels deep\.$/);
+  });
+
+  it("an alias that points at its own parent is a loop, exit 2, not an exit 6 crash", async () => {
+    await rejects("version: 1\nitems: &x\n  - *x\n", /holds a loop/);
+    await rejects("version: 1\nitems: &x\n  child: *x\n", /holds a loop/);
+  });
+
+  it("an alias used twice that is not a loop is fine", async () => {
+    const r = await cli(["plan", "-f", "ok.yaml"], { files: { "ok.yaml": "version: 1\nbase: &b {n: 1}\none: *b\ntwo: *b\n" }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(r.code).toBe(0);
+    expect(r.calls[0]!.body.document).toEqual({ version: 1, base: { n: 1 }, one: { n: 1 }, two: { n: 1 } });
+  });
+
+  it("keys 1 and \"1\", and 1 and 1.0, are one property and are refused", async () => {
+    await rejects('version: 1\n1: a\n"1": b\n', /^a\.yaml holds a key more than once \(line 3, column 1\)\.$/);
+    await rejects("version: 1\n1: a\n1.0: b\n", /holds a key more than once/);
+    await rejects("version: 1\nnull: a\n\"null\": b\n", /holds a key more than once/);
+  });
+
+  it("a key that is a collection or an alias is refused", async () => {
+    await rejects("version: 1\n? [a, b]\n: value\n", /uses a key that is not a plain value \(line 2, column 3\)/);
+    await rejects("version: 1\n&k name: 1\n*k : 2\n", /uses a key that is not a plain value|holds a key more than once/);
+    await rejects("version: 1\n? {a: 1}\n: value\n", /uses a key that is not a plain value/);
+  });
+});
+
+describe("403 with a body that is not an object", () => {
+  it("still says these routes need a user token, for plan, apply and export", async () => {
+    for (const argv of [["plan", "-f", "cms.json"], ["apply", "-f", "cms.json"], ["export"]]) {
+      const r = await cli(argv, { files: FILES, reply: () => ({ status: 403, body: "nope" }) });
+      expect(r.code, argv[0]).toBe(5);
+      expect(r.json.error.code, argv[0]).toBe("forbidden");
+      expect(r.json.error.message, argv[0]).toContain("These routes need a user token with manage_config, not an API key.");
+    }
+  });
+});
+
+describe("the key in an exported document", () => {
+  it("is redacted in the file as it is on stdout", async () => {
+    const doc = { version: 1, connectors: { c: { header: "Bearer bcms_testkey", note: "ok" } } };
+    const file = await cli(["export", "-f", "out.yaml"], { reply: () => ({ body: doc }) });
+    expect(file.code).toBe(0);
+    expect(file.wrote["out.yaml"]).not.toContain("bcms_testkey");
+    expect(file.wrote["out.yaml"]).toContain("Bearer [redacted]");
+    const json = await cli(["export", "-f", "out.json"], { reply: () => ({ body: doc }) });
+    expect(json.wrote["out.json"]).not.toContain("bcms_testkey");
+    const stdout = await cli(["export"], { reply: () => ({ body: doc }) });
+    expect(stdout.out).not.toContain("bcms_testkey");
+    expect(stdout.out).toContain("Bearer [redacted]");
+  });
+});
+
+describe("a key with a C1 character in it", () => {
+  const KEY = "bcms_k\u0085ey_9";
+
+  it("is redacted from text output before the character is escaped", async () => {
+    const body = { title: "Conflict", detail: `the key ${KEY} was seen` };
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { env: { BARAKO_API_KEY: KEY }, files: FILES, reply: () => ({ status: 409, body }) });
+    expect(r.code).toBe(3);
+    expect(r.err).not.toContain("bcms_k");
+    expect(r.err).not.toContain("u0085");
+    expect(r.err).not.toContain("ey_9");
+    expect(r.err).toContain("[redacted]");
+  });
+
+  it("is redacted from JSON output too", async () => {
+    const body = { title: "Conflict", detail: `the key ${KEY} was seen` };
+    const r = await cli(["apply", "-f", "cms.json"], { env: { BARAKO_API_KEY: KEY }, files: FILES, reply: () => ({ status: 409, body }) });
+    expect(r.err).not.toContain("bcms_k");
+    expect(r.err).not.toContain("u0085");
+    expect(r.err).toContain("[redacted]");
   });
 });

@@ -1,7 +1,8 @@
 import { BarakoError, type ConfigDocument } from "@baryodev/barako-client";
 import { configCalls } from "../client-api";
-import { checkConfigSize, formatConfig, parseConfigText } from "../config-file";
-import { CliError, escapeControls as esc, toCliError } from "../output";
+import { createHash } from "node:crypto";
+import { canonicalJson, checkConfigSize, formatConfig, parseConfigText } from "../config-file";
+import { CliError, escapeControls as esc, scrubValue, toCliError } from "../output";
 import { commands, type ArgSpec, type Command, type RunContext } from "../registry";
 
 const FILE: ArgSpec = {
@@ -40,6 +41,9 @@ export interface PlanResult {
   errors: string[];
   refusals: string[];
   sections: PlanSection[];
+  /** SHA-256 of the document that was sent, as canonical JSON (keys in order, no spaces). Give it to
+   *  `apply --expect` to apply only that document. */
+  hash: string;
 }
 
 function strings(v: unknown): string[] {
@@ -56,7 +60,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 /** Core's plan with every key present and in the same order, whatever the server left out. The two
  *  flags are worked out from the changes, so they hold on a server that does not send them. */
-export function toPlanResult(raw: unknown): PlanResult {
+export function toPlanResult(raw: unknown, hash: string): PlanResult {
   const r = isObject(raw) ? raw : {};
   const sections: PlanSection[] = (Array.isArray(r.sections) ? r.sections : []).filter(isObject).map((s) => ({
     section: text(s.section),
@@ -79,6 +83,7 @@ export function toPlanResult(raw: unknown): PlanResult {
     errors: strings(r.errors),
     refusals: strings(r.refusals),
     sections,
+    hash,
   };
 }
 
@@ -115,11 +120,12 @@ export function planText(plan: PlanResult, hint = true): string {
   if (hint && plan.hasDestructiveChanges && !plan.applied) {
     out.push("", "This plan holds destructive changes. Apply needs --allow-destructive.");
   }
+  if (plan.hash) out.push("", `Document hash: ${plan.hash}${plan.applied ? "" : " (apply --expect <hash> applies only this document)"}`);
   return out.join("\n");
 }
 
-/** Reads and parses the file named by -f. */
-function readDocument(ctx: RunContext, args: Record<string, unknown>): ConfigDocument {
+/** The document from the file named by -f, and its hash. */
+function readDocument(ctx: RunContext, args: Record<string, unknown>): { document: ConfigDocument; hash: string } {
   const path = args.file as string;
   let raw: string;
   try {
@@ -131,8 +137,14 @@ function readDocument(ctx: RunContext, args: Record<string, unknown>): ConfigDoc
     throw new CliError("usage", `Cannot read the file ${path}.`);
   }
   checkConfigSize(path, Buffer.byteLength(raw));
-  return parseConfigText(path, raw);
+  const document = parseConfigText(path, raw);
+  // Serialized once: the size of what will be sent, aliases expanded, and the hash of it.
+  const canonical = canonicalJson(document);
+  checkConfigSize(path, Buffer.byteLength(canonical), " once its aliases are expanded");
+  return { document, hash: createHash("sha256").update(canonical).digest("hex") };
 }
+
+const USER_TOKEN_HINT = " These routes need a user token with manage_config, not an API key. Set BARAKO_API_KEY to that token.";
 
 const DEFAULT_TITLES: Record<number, string> = {
   400: "The document cannot be applied.",
@@ -172,10 +184,16 @@ function refusalLines(body: Record<string, unknown>): string[] {
  *  title and every error. Core answers a refused plan or apply with the plan itself, so text mode adds it. */
 export function configFailure(err: unknown, _ctx: RunContext, allowDestructive: boolean): CliError {
   const base = toCliError(err);
-  if (!(err instanceof BarakoError) || err.status === 0 || !isObject(err.body)) return base;
+  if (!(err instanceof BarakoError) || err.status === 0) return base;
+  if (!isObject(err.body)) {
+    // A body that is not an object has nothing to read, but a 403 still means the same thing.
+    return err.status === 403
+      ? new CliError(base.code, base.message + USER_TOKEN_HINT, { status: 403, details: base.details })
+      : base;
+  }
   const body = err.body;
   const isPlan = Array.isArray(body.sections);
-  const plan = isPlan ? toPlanResult(body) : undefined;
+  const plan = isPlan ? toPlanResult(body, text(body.hash)) : undefined;
   const lines = refusalLines(body);
   let message: string;
   if (err.status === 409 && plan?.hasDestructiveChanges && !allowDestructive && lines.length === 0) {
@@ -184,7 +202,7 @@ export function configFailure(err: unknown, _ctx: RunContext, allowDestructive: 
     const title = text(body.title) || text(body.message) || DEFAULT_TITLES[err.status] || base.message;
     message = lines.length ? `${title} ${lines.join(" ")}` : title;
   }
-  if (err.status === 403) message += " These routes need a user token with manage_config, not an API key. Set BARAKO_API_KEY to that token.";
+  if (err.status === 403) message += USER_TOKEN_HINT;
   const textExtra = plan && plan.sections.length ? planText(plan, false) : undefined;
   return new CliError(base.code, message, { status: err.status, details: err.body, ...(textExtra ? { textExtra } : {}) });
 }
@@ -195,10 +213,10 @@ const planCommand: Command = {
   args: [FILE],
   text: (r) => planText(r as PlanResult),
   async run(ctx, args) {
-    const document = readDocument(ctx, args);
+    const { document, hash } = readDocument(ctx, args);
     let plan: PlanResult;
     try {
-      plan = toPlanResult(await configCalls(ctx.client).plan(document));
+      plan = toPlanResult(await configCalls(ctx.client).plan(document), hash);
     } catch (err) {
       throw configFailure(err, ctx, false);
     }
@@ -218,14 +236,27 @@ const applyCommand: Command = {
   summary: "Apply a configuration document, all of it or none. A destructive change needs --allow-destructive. Needs manage_config.",
   args: [
     FILE,
+    { name: "expect", kind: "flag", type: "string", description: "The hash that plan printed. Apply stops with exit 3, sending nothing, when the file is not the document that was planned." },
     { name: "allow-destructive", kind: "flag", type: "boolean", description: "Allow the changes the plan marks destructive. Without it, a plan that holds one is refused (exit 3) and nothing is applied." },
   ],
   text: (r) => planText(r as PlanResult),
   async run(ctx, args) {
-    const document = readDocument(ctx, args);
+    const { document, hash } = readDocument(ctx, args);
+    const expect = args.expect;
+    if (typeof expect === "string") {
+      const want = expect.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(want)) throw new CliError("usage", "--expect must be the hash that plan printed, 64 hexadecimal characters.");
+      if (want !== hash) {
+        throw new CliError(
+          "conflict",
+          `The file is not the document that was planned: its hash is ${hash}, and --expect is ${want}. Nothing was sent. Run plan again, review it, then apply with its hash.`,
+          { details: { expected: want, actual: hash } },
+        );
+      }
+    }
     const allowDestructive = args["allow-destructive"] === true;
     try {
-      return toPlanResult(await configCalls(ctx.client).apply(document, { allowDestructive }));
+      return toPlanResult(await configCalls(ctx.client).apply(document, { allowDestructive }), hash);
     } catch (err) {
       throw configFailure(err, ctx, allowDestructive);
     }
@@ -277,17 +308,20 @@ const exportCommand: Command = {
       throw configFailure(err, ctx, false);
     }
     if (typeof out !== "string") return doc;
+    // Stdout is redacted when it is rendered. A file gets the same redaction, so a key that turns up in
+    // the document is not written to disk either.
+    const safe = scrubValue(doc, ctx.secrets ?? []) as ConfigDocument;
     try {
-      ctx.writeFile!(out, formatConfig(doc, out));
+      ctx.writeFile!(out, formatConfig(safe, out));
     } catch (err) {
       if (err instanceof CliError) throw err;
       throw new CliError("usage", `Cannot write the file ${out}.`);
     }
     const result = {
       written: out,
-      sections: Object.keys(doc).filter((k) => !METADATA.has(k)),
-      withheld: strings(doc.withheld),
-      gaps: isObject(doc.gaps) ? doc.gaps : {},
+      sections: Object.keys(safe).filter((k) => !METADATA.has(k)),
+      withheld: strings(safe.withheld),
+      gaps: isObject(safe.gaps) ? safe.gaps : {},
     };
     written.add(result);
     return result;

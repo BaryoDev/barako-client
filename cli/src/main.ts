@@ -139,19 +139,20 @@ function coerce(spec: ArgSpec, v: string | boolean): unknown {
 
 /** Text mode output. Whatever a server or a file put in a string, no control character reaches the
  *  terminal: only the line breaks and tabs the CLI writes itself stay. */
-function toText(outcome: Outcome, command?: Command): string {
+function toText(outcome: Outcome, command: Command | undefined, secrets: readonly string[]): string {
   const text = (() => {
     // The message can hold text from a server, so its line breaks are written out: it cannot start a
     // line of its own that looks like another error. Lines the CLI writes itself come in textExtra.
     if (!outcome.ok) {
       const extra = outcome.error.textExtra;
-      return `error (${outcome.error.code}): ${escapeControls(outcome.error.message, "\t")}\n${extra ? extra + "\n" : ""}`;
+      return `error (${outcome.error.code}): ${escapeControls(scrubText(outcome.error.message, secrets), "\t")}\n${extra ? scrubText(extra, secrets) + "\n" : ""}`;
     }
     const r = outcome.result;
     if (command?.text) return command.text(r) + "\n";
     return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
   })();
-  return escapeControls(text, "\n\t");
+  // Redact first: escaping a control character in a key would leave a form scrubText cannot match.
+  return escapeControls(scrubText(text, secrets), "\n\t");
 }
 
 /** Every key candidate to scrub: the env key plus the contents of any key file named
@@ -247,7 +248,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
   }
   const rendered = render(outcome, secrets);
   if (format === "text") {
-    const text = scrubText(toText(outcome, found?.command), secrets);
+    const text = toText(outcome, found?.command, secrets);
     io.write(rendered.stream, text);
   } else {
     io.write(rendered.stream, rendered.text);
