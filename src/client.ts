@@ -19,6 +19,7 @@ import { contentTypesResource, type ContentTypesResource } from "./resources/con
 import { blocksResource, type BlocksResource } from "./resources/blocks";
 import { pagesResource, type PagesResource } from "./resources/pages";
 import { publicResource, type PublicResource } from "./resources/public";
+import { configResource, type ConfigResource } from "./resources/config";
 
 export interface ClientConfig {
   /** API base URL, e.g. https://playground.baryo.dev/barakocms-api */
@@ -72,6 +73,8 @@ export interface BarakoClient {
   /** The resource table and `call`, the generic route caller behind `barako get`, `list`, `create`,
    *  `update` and `delete`. */
   resources: ResourcesApi;
+  /** Export, plan and apply the tenant's configuration as one document. */
+  config: ConfigResource;
 }
 
 /** True when the URL parses and carries a user or password. A relative URL has neither. */
@@ -155,5 +158,6 @@ export function createClient(config: ClientConfig): BarakoClient {
     pages: pagesResource(transport),
     public: publicResource(transport, config.baseUrl),
     resources,
+    config: configResource(transport),
   };
 }

@@ -290,3 +290,54 @@ export interface PublicMenu {
   name: string;
   items: MenuItem[];
 }
+
+/** A configuration document: a `version` and one key per section, as `config.export` returns it. An
+ *  export also holds `exportedAt`, `gaps` and `withheld`, which an apply reads and ignores. */
+export interface ConfigDocument {
+  version: number;
+  [section: string]: unknown;
+}
+
+export interface ConfigExportOptions {
+  /** Only these sections. Left out, every section an export holds by default. */
+  sections?: string[];
+  /** Only these content types in `contentTypes` and `contents`. Left out, every type. */
+  types?: string[];
+}
+
+export interface ConfigApplyOptions {
+  /** Allow the changes a plan marks `destructive`. Left out, an apply holding one is refused. */
+  allowDestructive?: boolean;
+}
+
+/** One change a plan holds. `kind` is `create`, `change` or `destructive`. */
+export interface ConfigChange {
+  key: string;
+  kind: "create" | "change" | "destructive";
+  summary: string;
+  details: string[];
+}
+
+export interface ConfigSectionPlan {
+  section: string;
+  changes: ConfigChange[];
+  errors: string[];
+  refusals: string[];
+  /** What stored state stops the section being applied now. */
+  conflicts: string[];
+  notes: string[];
+}
+
+/** What a document would do, or did, section by section (the answer of `config.plan` and `config.apply`). */
+export interface ConfigPlan {
+  /** True when the changes were committed. A plan never is. */
+  applied: boolean;
+  hasDestructiveChanges: boolean;
+  /** Nothing would change. What a second plan after an apply says. */
+  isEmpty: boolean;
+  /** Why the document itself cannot be read. */
+  errors: string[];
+  /** What this key may not do that the document asks for. */
+  refusals: string[];
+  sections: ConfigSectionPlan[];
+}
