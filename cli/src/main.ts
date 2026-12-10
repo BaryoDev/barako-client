@@ -1,11 +1,13 @@
 import { parseArgs } from "node:util";
 import type { BarakoClient, ResourceDefinition } from "@baryodev/barako-client";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { connect, type Env } from "./connect";
-import { CliError, render, scrubText, toCliError, type Outcome } from "./output";
+import { CliError, escapeControls, render, scrubText, scrubValue, toCliError, type Outcome } from "./output";
 import { commands, type ArgSpec, type Command, type Stdio } from "./registry";
+import { writePrivateFile } from "./write-private";
 import { loadResourcesFile } from "./resources-file";
+import "./commands/config";
 import "./commands/destructive";
 import "./commands/generic";
 import "./commands/mcp";
@@ -16,6 +18,10 @@ import "./commands/write";
 
 export interface Io {
   readFile(path: string): string;
+  /** Writes a private file for `export -f`. */
+  writeFile?(path: string, text: string): void;
+  /** The size of a file in bytes, before it is read. */
+  fileSize?(path: string): number;
   write(stream: "stdout" | "stderr", text: string): void;
   /** Standard input, for `mcp`. */
   stdin?: AsyncIterable<string | Uint8Array>;
@@ -73,6 +79,7 @@ function parseCommandArgs(command: Command, rest: string[]): Record<string, unkn
     options[a.name] = {
       type: a.type === "boolean" ? "boolean" : "string",
       ...(a.type === "string[]" ? { multiple: true } : {}),
+      ...(a.short ? { short: a.short } : {}),
     };
   }
   let parsed;
@@ -130,10 +137,24 @@ function coerce(spec: ArgSpec, v: string | boolean): unknown {
   return v;
 }
 
-function toText(outcome: Outcome): string {
-  if (!outcome.ok) return `error (${outcome.error.code}): ${outcome.error.message}\n`;
-  const r = outcome.result;
-  return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
+/** Text mode output. Whatever a server or a file put in a string, no control character reaches the
+ *  terminal: only the line breaks and tabs the CLI writes itself stay. */
+function toText(outcome: Outcome, command: Command | undefined, secrets: readonly string[]): string {
+  const text = (() => {
+    // The message can hold text from a server, so its line breaks are written out: it cannot start a
+    // line of its own that looks like another error. Lines the CLI writes itself come in textExtra.
+    if (!outcome.ok) {
+      const extra = outcome.error.textExtra;
+      return `error (${outcome.error.code}): ${escapeControls(scrubText(outcome.error.message, secrets), "\t")}\n${extra ? scrubText(extra, secrets) + "\n" : ""}`;
+    }
+    // Redacted on the raw values, before a renderer turns them into text: escaping a control character
+    // first would leave a form of the key that no later scrub matches.
+    const r = scrubValue(outcome.result, secrets);
+    if (command?.text) return command.text(r) + "\n";
+    return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
+  })();
+  // Redact first: escaping a control character in a key would leave a form scrubText cannot match.
+  return escapeControls(scrubText(text, secrets), "\n\t");
 }
 
 /** Every key candidate to scrub: the env key plus the contents of any key file named
@@ -170,6 +191,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
   const secrets = candidateSecrets(argv, env, io);
   let outcome: Outcome;
   let format = "json";
+  let found: ReturnType<typeof findCommand>;
   try {
     const flagged = argv.find((t) => SECRET_FLAGS.some((f) => t === f || t.startsWith(f + "=")));
     if (flagged) {
@@ -178,7 +200,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
         "Do not pass the API key on the command line. Set BARAKO_API_KEY or use --key-file.",
       );
     }
-    const found = findCommand(argv);
+    found = findCommand(argv);
     if (!found) {
       throw new CliError(
         "usage",
@@ -220,7 +242,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
           onWriteError: io.onStdoutError,
         }
       : undefined;
-    const result = await found.command.run({ client, readFile: io.readFile, fileResources, stdio, secrets, isTty: io.isTTY === true, ask: io.ask }, args);
+    const result = await found.command.run({ client, readFile: io.readFile, fileResources, stdio, secrets, isTty: io.isTTY === true, ask: io.ask, writeFile: io.writeFile, fileSize: io.fileSize, format: format as "json" | "text" }, args);
     if (found.command.silent) return 0;
     outcome = { ok: true, result };
   } catch (err) {
@@ -228,7 +250,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
   }
   const rendered = render(outcome, secrets);
   if (format === "text") {
-    const text = scrubText(toText(outcome), secrets);
+    const text = toText(outcome, found?.command, secrets);
     io.write(rendered.stream, text);
   } else {
     io.write(rendered.stream, rendered.text);
@@ -241,6 +263,8 @@ const entry = process.argv[1] ?? "";
 if (/(^|[\\/])(main\.js|barako)$/.test(entry)) {
   run(process.argv.slice(2), process.env as Env, {
     readFile: (p) => readFileSync(p, "utf8"),
+    writeFile: writePrivateFile,
+    fileSize: (p) => statSync(p).size,
     write: (stream, text) => {
       (stream === "stdout" ? process.stdout : process.stderr).write(text);
     },

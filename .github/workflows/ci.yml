@@ -62,6 +62,10 @@ jobs:
       - name: Live suite
         env:
           BARAKO_URL: http://127.0.0.1:5188
+          BARAKO_FRESH_URL: http://127.0.0.1:5189
+          # The config round trip skips on a core named here that predates the config routes (5.9.0).
+          # On any other tag a 404 from the export route fails the run.
+          BARAKO_CMS_TAG: ${{ matrix.core }}
         run: npm run test:int
       - name: Server log
         if: failure()

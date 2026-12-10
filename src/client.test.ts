@@ -541,6 +541,43 @@ describe("authoring calls", () => {
     expect(f.calls).toHaveLength(0);
   });
 
+  it("config.export reads the document and sends sections and types as comma lists", async () => {
+    const doc = { version: 1, exportedAt: "2026-12-10T00:00:00Z", gaps: {}, withheld: [], contentTypes: {} };
+    const f = mockFetch([{ body: doc }, { body: doc }]);
+    const cms = key(f);
+    expect(await cms.config.export()).toEqual(doc);
+    await cms.config.export({ sections: ["contentTypes", "roles"], types: ["post", "page"] });
+    expect(f.calls[0].url).toBe(`${BASE}/api/config/export`);
+    expect(f.calls[0].init.method).toBe("GET");
+    expect(f.calls[1].url).toBe(`${BASE}/api/config/export?sections=contentTypes%2Croles&types=post%2Cpage`);
+  });
+
+  it("config.plan posts the document and config.apply adds allowDestructive, false by default", async () => {
+    const plan = { applied: false, hasDestructiveChanges: false, isEmpty: true, errors: [], refusals: [], sections: [] };
+    const f = mockFetch([{ body: plan }, { body: { ...plan, applied: true } }, { body: { ...plan, applied: true } }]);
+    const cms = key(f);
+    const document = { version: 1, contentTypes: { post: {} } };
+    expect(await cms.config.plan(document)).toEqual(plan);
+    await cms.config.apply(document);
+    await cms.config.apply(document, { allowDestructive: true });
+    expect(f.calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
+      `POST ${BASE}/api/config/plan`,
+      `POST ${BASE}/api/config/apply`,
+      `POST ${BASE}/api/config/apply`,
+    ]);
+    expect(JSON.parse(f.calls[0].init.body as string)).toEqual({ document });
+    expect(JSON.parse(f.calls[1].init.body as string)).toEqual({ document, allowDestructive: false });
+    expect(JSON.parse(f.calls[2].init.body as string)).toEqual({ document, allowDestructive: true });
+  });
+
+  it("config.apply rejects a refused apply with the plan as the error body", async () => {
+    const plan = { applied: false, hasDestructiveChanges: true, isEmpty: false, errors: [], refusals: [], sections: [] };
+    const err = await key(mockFetch([{ status: 409, body: plan }])).config.apply({ version: 1 }).catch((e) => e);
+    expect(err).toBeInstanceOf(BarakoError);
+    expect(err.status).toBe(409);
+    expect(err.body).toEqual(plan);
+  });
+
   it("blocks.schema and pages.tree read their routes", async () => {
     const f = mockFetch([{ body: {} }, { body: {} }]);
     const cms = key(f);

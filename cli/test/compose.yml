@@ -42,3 +42,38 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # A second instance with a database of its own, for cli/test/config.int.test.ts, which applies an
+  # export to it. Nothing else uses it.
+  postgres-fresh:
+    image: pgvector/pgvector:pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a # pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: barako_cli_fresh
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: cli-test-db-password
+      APP_DB_PASSWORD: cli-test-app-role-7d1e5b
+    volumes:
+      - ./app-role.sql:/docker-entrypoint-initdb.d/app-role.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app-fresh:
+    image: ghcr.io/baryodev/barako-cms:${BARAKO_CMS_TAG:-5.9.0}
+    ports:
+      - "127.0.0.1:5189:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      AllowedHosts: "localhost;127.0.0.1"
+      ConnectionStrings__DefaultConnection: Host=postgres-fresh;Database=barako_cli_fresh;Username=barako_cli_app;Password=cli-test-app-role-7d1e5b
+      JWT__Key: cli-test-jwt-key-not-a-secret-0123456789abcdef
+      InitialAdmin__Username: cliadmin
+      InitialAdmin__Password: Cli-Test-Admin-1234!
+      Auth__RequireEmailVerification: "false"
+      Auth__AcknowledgeUnverifiedRegistration: "true"
+      Swagger__Enabled: "false"
+    depends_on:
+      postgres-fresh:
+        condition: service_healthy

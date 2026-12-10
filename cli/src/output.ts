@@ -16,13 +16,16 @@ export class CliError extends Error {
   readonly code: ErrorCode;
   readonly status?: number;
   readonly details?: unknown;
+  /** Lines text mode prints under the error line. JSON output never carries them. */
+  readonly textExtra?: string;
 
-  constructor(code: ErrorCode, message: string, opts?: { status?: number; details?: unknown }) {
+  constructor(code: ErrorCode, message: string, opts?: { status?: number; details?: unknown; textExtra?: string }) {
     super(message);
     this.name = "CliError";
     this.code = code;
     this.status = opts?.status;
     this.details = opts?.details;
+    this.textExtra = opts?.textExtra;
   }
 }
 
@@ -108,6 +111,13 @@ export interface Rendered {
   stream: "stdout" | "stderr";
   text: string;
   exit: number;
+}
+
+/** The text with every C0 and C1 control character written out as \uXXXX, so a string from a server or
+ *  a file cannot move the cursor or rewrite a terminal. `keep` lists characters left as they are. */
+export function escapeControls(text: string, keep = ""): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => (keep.includes(c) ? c : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
 }
 
 const REDACTED = "[redacted]";
@@ -201,7 +211,10 @@ export function render(outcome: Outcome, secrets: Secrets): Rendered {
           details: payload[1],
         },
       });
+  // JSON.stringify writes C0 as \uXXXX but leaves DEL and C1 raw, and a terminal acts on a raw C1 byte.
+  // They can only sit inside a string here, so writing them as escapes keeps the JSON equal.
+  const safe = text.replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   return outcome.ok
-    ? { stream: "stdout", text: text + "\n", exit: 0 }
-    : { stream: "stderr", text: text + "\n", exit: exitFor(outcome.error.code) };
+    ? { stream: "stdout", text: safe + "\n", exit: 0 }
+    : { stream: "stderr", text: safe + "\n", exit: exitFor(outcome.error.code) };
 }

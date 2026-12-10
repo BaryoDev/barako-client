@@ -17,6 +17,7 @@ export type { UsersResource } from "./resources/users";
 export type { MeResource } from "./resources/me";
 export type { ContentsResource, WriteResult, RollbackResult } from "./resources/contents";
 export type { ContentTypesResource } from "./resources/content-types";
+export type { ConfigResource } from "./resources/config";
 export type { BlocksResource } from "./resources/blocks";
 export type { PagesResource } from "./resources/pages";
 export type { PublicResource, PublicListQuery } from "./resources/public";

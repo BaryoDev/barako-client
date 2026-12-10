@@ -5,6 +5,8 @@ export interface ArgSpec {
   kind: "positional" | "flag";
   type: "string" | "boolean" | "number" | "string[]";
   required?: boolean;
+  /** One letter, for a flag. */
+  short?: string;
   description: string;
 }
 
@@ -21,6 +23,12 @@ export interface RunContext {
   isTty?: boolean;
   /** Asks one question on the terminal and returns the answer. */
   ask?(question: string): Promise<string>;
+  /** Writes a file, private to the user. Absent in most tests. */
+  writeFile?(path: string, text: string): void;
+  /** The size of a file in bytes, before it is read. Absent in most tests. */
+  fileSize?(path: string): number;
+  /** The output format this run will print in. */
+  format?: "json" | "text";
 }
 
 export interface Stdio {
@@ -43,6 +51,8 @@ export interface Command {
   usesResources?: boolean;
   /** True when the command writes its own output, so the CLI prints nothing on success. */
   silent?: boolean;
+  /** The text printed for a result with `-o text`, instead of indented JSON. */
+  text?(result: unknown): string;
   run(ctx: RunContext, args: Record<string, unknown>): Promise<unknown>;
 }
 
