@@ -2,8 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-/** Core releases without the config routes. The pinned 5.9.0 job is the one the round trip skips on. */
-export const PREDATES_CONFIG = ["5.9.0"];
+/** Core releases without the config routes. None of the ones CI runs: 5.9.0 already answers them. */
+export const PREDATES_CONFIG: string[] = [];
 
 /** The first client release with the config calls the CLI needs. */
 export const CLIENT_WITH_CONFIG = "0.8.0";
@@ -58,7 +58,7 @@ export function configProbe(status: number, tag: string | undefined, clientVersi
   }
   if (status !== 200) {
     const core = tag ? `core ${tag}` : "a core with BARAKO_CMS_TAG not set";
-    throw new Error(`GET /api/config/export answered ${status} on ${core}. Only a 404 from ${PREDATES_CONFIG.join(", ")} (which predate the config routes) is skipped.`);
+    throw new Error(`GET /api/config/export answered ${status} on ${core}. Every core CI runs has the config routes, so this is a failure.`);
   }
   if (clientVersion !== undefined && !versionAtLeast(clientVersion, CLIENT_WITH_CONFIG)) {
     return {

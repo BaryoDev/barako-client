@@ -10,9 +10,8 @@ import { clientVersionLoadedBy, configProbe } from "./config-support";
 // Exports the configuration of one instance, applies it to a fresh one, and asserts that a second
 // plan against the fresh one is empty. Skipped unless BARAKO_URL (the instance to export from) and
 // BARAKO_FRESH_URL (an instance with a database of its own that nothing has been applied to) are both
-// set. It also skips, with the reason, when BARAKO_CMS_TAG is 5.9.0 (it predates the config routes) or when
-// the built CLI loads a client older than 0.8.0 (see config-support.ts). On any other core, including
-// master, a 404 from the export route fails the suite.
+// set. It also skips, with the reason, when the built CLI loads a client older than 0.8.0 (see
+// config-support.ts). On any core, a 404 from the export route fails the suite.
 // Start both with cli/test/compose.yml. See cli/README.md.
 //
 // Core does not let an API key hold manage_config, so the CLI is given the token of the admin who
@@ -143,7 +142,9 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     // The text form says the same.
     const text = await barako(FRESH, freshToken, ["plan", "-f", file(), "-o", "text"]);
     expect(text.code).toBe(0);
-    expect(text.stdout.trim()).toBe("Nothing to change.");
+    // Core may add notes (a platform role this instance lacks is skipped) and the CLI prints the hash.
+    expect(text.stdout.split("\n")[0]).toBe("Nothing to change.");
+    expect(text.stdout).toContain("Document hash: ");
   }, 120_000);
 
   it("the fresh instance now exports the same content types as the source", async (ctx) => {
