@@ -143,7 +143,9 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     // The text form says the same.
     const text = await barako(FRESH, freshToken, ["plan", "-f", file(), "-o", "text"]);
     expect(text.code).toBe(0);
-    expect(text.stdout.trim()).toBe("Nothing to change.");
+    // Core may add notes (a platform role this instance lacks is skipped) and the CLI prints the hash.
+    expect(text.stdout.split("\n")[0]).toBe("Nothing to change.");
+    expect(text.stdout).toContain("Document hash: ");
   }, 120_000);
 
   it("the fresh instance now exports the same content types as the source", async (ctx) => {
