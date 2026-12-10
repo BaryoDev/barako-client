@@ -63,7 +63,7 @@ Every command accepts `--url`, `--key-file` and `-o json|text`. The default is `
 | `delete <resource> <id>` | `barako delete invoices i1 --confirm i1` |
 | `plan -f <file>` | `barako plan -f cms.yaml` shows what applying the document would change. It changes nothing. See Configuration documents. |
 | `apply -f <file>` | `barako apply -f cms.yaml`, or `--allow-destructive` when the plan holds a destructive change. See Configuration documents. |
-| `export` | `barako export` writes the instance's configuration to stdout, `barako export -o cms.yaml` to a file. See Configuration documents. |
+| `export` | `barako export` prints the instance's configuration as one document, `barako export -f cms.yaml` writes it to a file. See Configuration documents. |
 | `up` | `barako up --port 8080 --kit blog`, or `--image core=<image>:<tag>` to run one service from another image. Starts a local stack (Postgres, core, Press, Brew, Caddy) from pinned images with Docker, then sets it up. See Local stack. Needs no connection. |
 | `status` | `barako status` shows which stack services run and the URLs. Needs no connection. |
 | `down` | `barako down` stops the stack and removes its containers. The data is kept. Needs no connection. |
@@ -156,7 +156,8 @@ barako apply -f cms.yaml --allow-destructive
 - The plan is `applied`, `hasDestructiveChanges`, `isEmpty`, `errors`, `refusals` and `sections` (each with `section`, `changes`, `errors`, `refusals`, `conflicts`, `notes`; each change with `key`, `kind` of `create`, `change` or `destructive`, `summary` and `details`).
 - `plan` exits 2 when the document or a section holds an error, 3 when a section has a conflict, 5 when it holds a refusal, and otherwise 0, destructive changes included. The failure is the usual error envelope with the plan in `details`.
 - Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is refused with code `conflict` and exit 3, nothing is applied, and the message names `--allow-destructive`.
-- `export` takes `--sections a,b` and `--types post,page`.
+- `export` takes `--sections a,b` and `--types post,page`. `-f` writes a temporary file next to the target (mode 0600) and renames it over the target, so a crash leaves no partial file and an existing file ends private. A symlink at the target is refused. With `-o text` it also prints which sections were withheld and how many gaps the export has, so a partial export is not mistaken for a whole one.
+- A file over 10 MB is refused (exit 2) before it is read. YAML with an unknown tag, and JSON or YAML with a repeated key, are refused with exit 2.
 - Core gives `manage_config` to a signed-in user, not to an API key (it refuses `cap:manage_config`). Set `BARAKO_API_KEY` to that user's token. A 403 says so.
 - Needs `@baryodev/barako-client` 0.8.0 or later for the config calls, and a core with the config routes (6.0).
 

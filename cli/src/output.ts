@@ -16,13 +16,16 @@ export class CliError extends Error {
   readonly code: ErrorCode;
   readonly status?: number;
   readonly details?: unknown;
+  /** Lines text mode prints under the error line. JSON output never carries them. */
+  readonly textExtra?: string;
 
-  constructor(code: ErrorCode, message: string, opts?: { status?: number; details?: unknown }) {
+  constructor(code: ErrorCode, message: string, opts?: { status?: number; details?: unknown; textExtra?: string }) {
     super(message);
     this.name = "CliError";
     this.code = code;
     this.status = opts?.status;
     this.details = opts?.details;
+    this.textExtra = opts?.textExtra;
   }
 }
 

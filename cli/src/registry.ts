@@ -25,6 +25,8 @@ export interface RunContext {
   ask?(question: string): Promise<string>;
   /** Writes a file, private to the user. Absent in most tests. */
   writeFile?(path: string, text: string): void;
+  /** The size of a file in bytes, before it is read. Absent in most tests. */
+  fileSize?(path: string): number;
   /** The output format this run will print in. */
   format?: "json" | "text";
 }

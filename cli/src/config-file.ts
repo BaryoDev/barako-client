@@ -1,6 +1,16 @@
 import type { ConfigDocument } from "@baryodev/barako-client";
-import { parse as parseYaml, stringify as stringifyYaml, YAMLParseError } from "yaml";
+import { parseDocument, stringify as stringifyYaml, YAMLError } from "yaml";
 import { CliError } from "./output";
+
+/** The most a configuration file may hold. Core refuses a request body over 10 MiB anyway. */
+export const MAX_CONFIG_BYTES = 10 * 1024 * 1024;
+
+/** Stops a file over the limit, before it is read when the size is known from a stat. */
+export function checkConfigSize(path: string, bytes: number): void {
+  if (bytes > MAX_CONFIG_BYTES) {
+    throw new CliError("validation", `${path} is ${(bytes / 1024 / 1024).toFixed(1)} MB, over the ${MAX_CONFIG_BYTES / 1024 / 1024} MB limit for a configuration file.`);
+  }
+}
 
 type Kind = "json" | "yaml" | "either";
 
@@ -31,25 +41,50 @@ function jsonProblem(err: unknown, text: string): string | undefined {
 }
 
 function yamlProblem(err: unknown): string {
-  if (err instanceof YAMLParseError) {
+  if (err instanceof YAMLError) {
     const where = err.linePos?.[0];
     return where ? `line ${where.line}, column ${where.col}: ${err.code}` : err.code;
   }
   return "it cannot be read";
 }
 
+const YAML_OPTIONS = { schema: "core", uniqueKeys: true, logLevel: "silent" } as const;
+
+/** Reads YAML. An error is thrown, and so is a warning such as an unknown tag, which the parser
+ *  would otherwise answer with a changed value. */
+function parseYamlText(text: string): unknown {
+  const doc = parseDocument(text, YAML_OPTIONS);
+  const problem = doc.errors[0] ?? doc.warnings[0];
+  if (problem) throw problem;
+  return doc.toJS();
+}
+
+/** JSON.parse keeps the last of a repeated key without a word. Valid JSON is also YAML, so the YAML
+ *  parser, which refuses a repeated key, is asked about the same text. Anything else it dislikes is
+ *  left to JSON.parse, which has already accepted the text. */
+function refuseDuplicateKeys(path: string, text: string): void {
+  const dup = parseDocument(text, YAML_OPTIONS).errors.find((e) => e.code === "DUPLICATE_KEY");
+  if (dup) {
+    const where = dup.linePos?.[0];
+    throw new CliError("validation", `${path} holds a key more than once${where ? ` (line ${where.line}, column ${where.col})` : ""}.`);
+  }
+}
+
 function readJson(path: string, text: string): unknown {
+  let value: unknown;
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch (err) {
     const where = jsonProblem(err, text);
     throw new CliError("validation", `${path} is not valid JSON${where ? ` (${where})` : ""}.`);
   }
+  refuseDuplicateKeys(path, text);
+  return value;
 }
 
 function readYaml(path: string, text: string): unknown {
   try {
-    return parseYaml(text, { schema: "core", uniqueKeys: true });
+    return parseYamlText(text);
   } catch (err) {
     throw new CliError("validation", `${path} is not valid YAML (${yamlProblem(err)}).`);
   }
@@ -69,9 +104,11 @@ export function parseConfigText(path: string, text: string): ConfigDocument {
     default:
       try {
         value = JSON.parse(text);
-      } catch {
+        refuseDuplicateKeys(path, text);
+      } catch (err) {
+        if (err instanceof CliError) throw err;
         try {
-          value = parseYaml(text, { schema: "core", uniqueKeys: true });
+          value = parseYamlText(text);
         } catch (err) {
           throw new CliError("validation", `${path} is neither valid JSON nor valid YAML (${yamlProblem(err)}).`);
         }

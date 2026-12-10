@@ -1,6 +1,6 @@
 import { BarakoError, type ConfigDocument } from "@baryodev/barako-client";
 import { configCalls } from "../client-api";
-import { formatConfig, parseConfigText } from "../config-file";
+import { checkConfigSize, formatConfig, parseConfigText } from "../config-file";
 import { CliError, escapeControls as esc, toCliError } from "../output";
 import { commands, type ArgSpec, type Command, type RunContext } from "../registry";
 
@@ -123,10 +123,14 @@ function readDocument(ctx: RunContext, args: Record<string, unknown>): ConfigDoc
   const path = args.file as string;
   let raw: string;
   try {
+    // The size is checked from a stat first, so a huge file is never read.
+    if (ctx.fileSize) checkConfigSize(path, ctx.fileSize(path));
     raw = ctx.readFile(path);
-  } catch {
+  } catch (err) {
+    if (err instanceof CliError) throw err;
     throw new CliError("usage", `Cannot read the file ${path}.`);
   }
+  checkConfigSize(path, Buffer.byteLength(raw));
   return parseConfigText(path, raw);
 }
 
@@ -166,7 +170,7 @@ function refusalLines(body: Record<string, unknown>): string[] {
 
 /** A refusal from core as a CliError. The exit code follows the status. The message holds the problem
  *  title and every error. Core answers a refused plan or apply with the plan itself, so text mode adds it. */
-export function configFailure(err: unknown, ctx: RunContext, allowDestructive: boolean): CliError {
+export function configFailure(err: unknown, _ctx: RunContext, allowDestructive: boolean): CliError {
   const base = toCliError(err);
   if (!(err instanceof BarakoError) || err.status === 0 || !isObject(err.body)) return base;
   const body = err.body;
@@ -181,8 +185,8 @@ export function configFailure(err: unknown, ctx: RunContext, allowDestructive: b
     message = lines.length ? `${title} ${lines.join(" ")}` : title;
   }
   if (err.status === 403) message += " These routes need a user token with manage_config, not an API key. Set BARAKO_API_KEY to that token.";
-  if (plan && ctx.format === "text" && plan.sections.length) message += "\n" + planText(plan, false);
-  return new CliError(base.code, message, { status: err.status, details: err.body });
+  const textExtra = plan && plan.sections.length ? planText(plan, false) : undefined;
+  return new CliError(base.code, message, { status: err.status, details: err.body, ...(textExtra ? { textExtra } : {}) });
 }
 
 const planCommand: Command = {
@@ -239,6 +243,20 @@ function list(args: Record<string, unknown>, name: string): string[] | undefined
   return items;
 }
 
+/** What a written export says, with what it leaves out, so nobody takes it for the whole configuration. */
+function writtenText(r: Record<string, unknown>): string {
+  const sections = r.sections as string[];
+  const withheld = r.withheld as string[];
+  const gaps = Object.entries(r.gaps as Record<string, unknown>).map(([section, v]) => [section, strings(v).length] as const);
+  const out = [`Wrote ${esc(r.written as string)} (${plural(sections.length, "section", "sections")}).`];
+  if (withheld.length) out.push(`Withheld: ${withheld.map((w) => esc(w)).join(", ")}. The key may not read them, so they are not in the file.`);
+  if (gaps.length) {
+    const total = gaps.reduce((n, [, count]) => n + count, 0);
+    out.push(`Gaps: ${plural(total, "item", "items")} in ${plural(gaps.length, "section", "sections")} (${gaps.map(([s, n]) => `${esc(s)} ${n}`).join(", ")}). Stored data the export could not represent, listed under gaps in the file.`);
+  }
+  return out.join("\n");
+}
+
 const exportCommand: Command = {
   name: "export",
   summary: "Print the instance's configuration as one document, or write it to a file with -f. A .yaml or .yml file gets YAML. Needs manage_config.",
@@ -247,7 +265,7 @@ const exportCommand: Command = {
     { name: "sections", kind: "flag", type: "string", description: "Only these sections, comma separated." },
     { name: "types", kind: "flag", type: "string", description: "Only these content types in contentTypes and contents, comma separated." },
   ],
-  text: (r) => (isObject(r) && written.has(r) ? `Wrote ${esc(r.written as string)} (${plural((r.sections as string[]).length, "section", "sections")}).` : formatConfig(r as ConfigDocument).trimEnd()),
+  text: (r) => (isObject(r) && written.has(r) ? writtenText(r) : formatConfig(r as ConfigDocument).trimEnd()),
   async run(ctx, args) {
     const out = args.file;
     if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-f needs a file name.");
@@ -261,7 +279,8 @@ const exportCommand: Command = {
     if (typeof out !== "string") return doc;
     try {
       ctx.writeFile!(out, formatConfig(doc, out));
-    } catch {
+    } catch (err) {
+      if (err instanceof CliError) throw err;
       throw new CliError("usage", `Cannot write the file ${out}.`);
     }
     const result = {

@@ -18,7 +18,7 @@ interface Reply {
 }
 
 /** Runs the CLI end to end against a fake fetch that records every request. */
-async function cli(argv: string[], opts: { files?: Record<string, string>; reply?: (call: Call) => Reply } = {}) {
+async function cli(argv: string[], opts: { files?: Record<string, string>; sizes?: Record<string, number>; reply?: (call: Call) => Reply } = {}) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const call: Call = { method: init.method ?? "GET", url, body: init.body === undefined ? undefined : JSON.parse(init.body as string) };
@@ -30,11 +30,14 @@ async function cli(argv: string[], opts: { files?: Record<string, string>; reply
   const wrote: Record<string, string> = {};
   const stdout: string[] = [];
   const stderr: string[] = [];
+  const reads: string[] = [];
   const code = await run(argv, ENV, {
     readFile: (p) => {
+      reads.push(p);
       if (!(p in files)) throw new Error("ENOENT");
       return files[p]!;
     },
+    ...(opts.sizes ? { fileSize: (p: string) => opts.sizes![p] ?? 0 } : {}),
     writeFile: (p, text) => {
       wrote[p] = text;
     },
@@ -42,7 +45,7 @@ async function cli(argv: string[], opts: { files?: Record<string, string>; reply
   });
   const out = stdout.join("");
   const err = stderr.join("");
-  return { code, calls, out, err, wrote, json: (out || err).trim().startsWith("{") ? JSON.parse((out || err).trim()) : undefined };
+  return { code, calls, reads, out, err, wrote, json: (out || err).trim().startsWith("{") ? JSON.parse((out || err).trim()) : undefined };
 }
 
 const DOC = { version: 1, contentTypes: { post: { fields: [{ name: "Title", type: "text" }] } } };
@@ -335,9 +338,20 @@ describe("barako export", () => {
   it("-f file.yaml writes YAML that reads back to the same document", async () => {
     const r = await cli(["export", "-f", "out.yaml", "-o", "text"], { reply: () => ({ body: DOC_OUT }) });
     expect(r.code).toBe(0);
-    expect(r.out.trim()).toBe("Wrote out.yaml (1 section).");
+    expect(r.out.trim().split("\n")[0]).toBe("Wrote out.yaml (1 section).");
     expect(parseYaml(r.wrote["out.yaml"]!, { schema: "core" })).toEqual(DOC_OUT);
     expect(r.wrote["out.yaml"]).not.toContain("{");
+  });
+
+  it("in text mode a written export says what it leaves out", async () => {
+    const r = await cli(["export", "-f", "out.yaml", "-o", "text"], { reply: () => ({ body: DOC_OUT }) });
+    expect(r.out.trim().split("\n")).toEqual([
+      "Wrote out.yaml (1 section).",
+      "Withheld: tenants. The key may not read them, so they are not in the file.",
+      "Gaps: 1 item in 1 section (roles 1). Stored data the export could not represent, listed under gaps in the file.",
+    ]);
+    const whole = await cli(["export", "-f", "out.yaml", "-o", "text"], { reply: () => ({ body: { version: 1, contentTypes: {} } }) });
+    expect(whole.out.trim()).toBe("Wrote out.yaml (1 section).");
   });
 
   it("-f file.yml is YAML too, and any other name is JSON", async () => {
@@ -428,7 +442,77 @@ describe("a file that cannot be used", () => {
   });
 });
 
+describe("a file that is too big, or reads two ways", () => {
+  it("over 10 MB by its size on disk is refused with exit 2 before it is read", async () => {
+    const r = await cli(["plan", "-f", "big.yaml"], { files: { "big.yaml": "version: 1\n" }, sizes: { "big.yaml": 11 * 1024 * 1024 } });
+    expect(r.code).toBe(2);
+    expect(r.reads).toEqual([]);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.code).toBe("validation");
+    expect(r.json.error.message).toBe("big.yaml is 11.0 MB, over the 10 MB limit for a configuration file.");
+  });
+
+  it("over 10 MB once read is refused too, when no size was available", async () => {
+    const big = JSON.stringify({ version: 1, pad: "a".repeat(10 * 1024 * 1024 + 1) });
+    const r = await cli(["plan", "-f", "big.json"], { files: { "big.json": big } });
+    expect(r.code).toBe(2);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.message).toMatch(/over the 10 MB limit/);
+  });
+
+  it("a file just under the limit is read", async () => {
+    const r = await cli(["plan", "-f", "ok.yaml"], { files: { "ok.yaml": "version: 1\n" }, sizes: { "ok.yaml": 10 * 1024 * 1024 }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(r.code).toBe(0);
+  });
+
+  it("YAML with a tag the parser does not know is an error, not a changed value", async () => {
+    const r = await cli(["plan", "-f", "tag.yaml"], { files: { "tag.yaml": "version: 1\nnote: !!nonsense value\n" } });
+    expect(r.code).toBe(2);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.message).toMatch(/^tag\.yaml is not valid YAML \(line 2, column \d+: TAG_RESOLVE_FAILED\)\.$/);
+  });
+
+  it("a repeated key in JSON is refused, as it is in YAML, and the name is not echoed", async () => {
+    const dup = '{\n  "version": 1,\n  "contentTypes": {},\n  "contentTypes": {"post": {}}\n}';
+    for (const name of ["dup.json", "dup"]) {
+      const r = await cli(["plan", "-f", name], { files: { [name]: dup } });
+      expect(r.code, name).toBe(2);
+      expect(r.calls, name).toHaveLength(0);
+      expect(r.json.error.message, name).toBe(`${name} holds a key more than once (line 4, column 3).`);
+    }
+    const nested = await cli(["plan", "-f", "n.json"], { files: { "n.json": '{"version":1,"a":{"b":1,"b":2}}' } });
+    expect(nested.code).toBe(2);
+    const yaml = await cli(["plan", "-f", "dup.yaml"], { files: { "dup.yaml": "version: 1\na: 1\na: 2\n" } });
+    expect(yaml.code).toBe(2);
+  });
+
+  it("the same key in two different objects is fine", async () => {
+    const r = await cli(["plan", "-f", "ok.json"], { files: { "ok.json": '{"version":1,"a":{"name":"x"},"b":{"name":"y"}}' }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(r.code).toBe(0);
+    expect(r.calls[0]!.body).toEqual({ document: { version: 1, a: { name: "x" }, b: { name: "y" } } });
+  });
+});
+
 describe("a refusal from core", () => {
+  it("text mode cannot be made to show a fake error line by a newline in the server's text", async () => {
+    const body = { title: "Conflict\nerror (server): fake", detail: "first\r\nerror (ok): forged", errors: ["x\nerror (rule): y"] };
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body }) });
+    expect(r.code).toBe(3);
+    const lines = r.err.trimEnd().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.startsWith("error (conflict): ")).toBe(true);
+    expect(r.err).toContain("Conflict\\u000aerror (server): fake");
+    expect(r.err).toContain("first\\u000d\\u000aerror (ok): forged");
+  });
+
+  it("the plan under a refusal is the CLI's own lines, after the one error line", async () => {
+    const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body: PLAN_DESTRUCTIVE }) });
+    const lines = r.err.split("\n");
+    expect(lines[0]).toMatch(/^error \(conflict\): The document holds destructive changes/);
+    expect(lines.filter((l) => l.startsWith("error ("))).toHaveLength(1);
+    expect(r.err).toContain("destructive page  Removes the field Body from page.");
+  });
+
   it("a 409 problem detail prints its title and errors, exit 3", async () => {
     const body = { type: "about:blank", title: "Conflict", status: 409, errors: { contentTypes: ["The type post changed while it was applied."] } };
     const r = await cli(["apply", "-f", "cms.json", "-o", "text"], { files: FILES, reply: () => ({ status: 409, body }) });

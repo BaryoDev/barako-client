@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { configProbe } from "./config-support";
 
 // Exports the configuration of one instance, applies it to a fresh one, and asserts that a second
 // plan against the fresh one is empty. Skipped unless BARAKO_URL (the instance to export from) and
 // BARAKO_FRESH_URL (an instance with a database of its own that nothing has been applied to) are both
-// set, and skipped when core has no config routes yet (before 6.0).
+// set. It also skips when BARAKO_CMS_TAG is 5.9.0, a release that predates the config routes (see
+// config-support.ts). On any other core, including master, a 404 from the export route fails the suite.
 // Start both with cli/test/compose.yml. See cli/README.md.
 //
 // Core does not let an API key hold manage_config, so the CLI is given the token of the admin who
@@ -90,8 +92,12 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     await Promise.all([waitReady(SOURCE), waitReady(FRESH)]);
     sourceToken = await signIn(SOURCE);
     freshToken = await signIn(FRESH);
-    supported = (await call(SOURCE, "GET", "/api/config/export", undefined, sourceToken)).status !== 404;
-    if (!supported) return;
+    const probe = await call(SOURCE, "GET", "/api/config/export", undefined, sourceToken);
+    // Throws unless core answered 200, or 404 on a release that predates the routes.
+    if (configProbe(probe.status, process.env.BARAKO_CMS_TAG) === "skip") {
+      supported = false;
+      return;
+    }
 
     // Give the source something to export besides what core seeds. A second run on the same stack
     // finds the blueprint already there.
