@@ -1,5 +1,5 @@
 import type { ConfigDocument } from "@baryodev/barako-client";
-import { parseDocument, stringify as stringifyYaml, YAMLError } from "yaml";
+import { Document, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, stringify as stringifyYaml, YAMLError, type Node } from "yaml";
 import { CliError } from "./output";
 
 /** The most a configuration file may hold. Core refuses a request body over 10 MiB anyway. */
@@ -48,26 +48,76 @@ function yamlProblem(err: unknown): string {
   return "it cannot be read";
 }
 
-const YAML_OPTIONS = { schema: "core", uniqueKeys: true, logLevel: "silent" } as const;
+/** How deep a document may nest. A configuration document is a few levels deep. */
+export const MAX_DEPTH = 200;
+
+const tooDeep = (path: string) => new CliError("validation", `${path} is nested more than ${MAX_DEPTH} levels deep.`);
+
+/** Parses without the parser's own repeated-key check, which compares every key with every other in a
+ *  map and does not finish on a map of a few hundred thousand keys. checkTree does that in one pass. */
+function parseTree(path: string, text: string): { doc: Document.Parsed; lines: LineCounter } {
+  const lines = new LineCounter();
+  let doc: Document.Parsed;
+  try {
+    doc = parseDocument(text, { schema: "core", uniqueKeys: false, logLevel: "silent", lineCounter: lines });
+  } catch (err) {
+    // A stack that ran out on a deep document.
+    if (err instanceof RangeError) throw tooDeep(path);
+    throw err;
+  }
+  if (doc.errors.some((e) => e.code === "RESOURCE_EXHAUSTION")) throw tooDeep(path);
+  return { doc, lines };
+}
+
+/** Walks the parsed tree once, with no recursion: refuses a document nested past MAX_DEPTH, and the first
+ *  key a map holds twice, naming its line and column and not the key. A set per map keeps it linear. */
+function checkTree(path: string, doc: Document.Parsed, lines: LineCounter): void {
+  const stack: { node: unknown; depth: number }[] = [{ node: doc.contents, depth: 1 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    if (!isMap(node) && !isSeq(node)) continue;
+    if (depth > MAX_DEPTH) throw tooDeep(path);
+    const children: unknown[] = [];
+    if (isMap(node)) {
+      const seen = new Set<string>();
+      for (const pair of node.items) {
+        const key = pair.key;
+        if (isScalar(key)) {
+          const id = `${typeof key.value}:${String(key.value)}`;
+          if (seen.has(id)) {
+            const at = key.range ? lines.linePos(key.range[0]) : undefined;
+            throw new CliError("validation", `${path} holds a key more than once${at ? ` (line ${at.line}, column ${at.col})` : ""}.`);
+          }
+          seen.add(id);
+        } else if (isNode(key)) {
+          children.push(key);
+        }
+        if (isNode(pair.value)) children.push(pair.value);
+      }
+    } else {
+      for (const item of node.items) if (isNode(item)) children.push(item as Node);
+    }
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i], depth: depth + 1 });
+  }
+}
 
 /** Reads YAML. An error is thrown, and so is a warning such as an unknown tag, which the parser
- *  would otherwise answer with a changed value. */
-function parseYamlText(text: string): unknown {
-  const doc = parseDocument(text, YAML_OPTIONS);
+ *  would otherwise answer with a changed value. A repeated key and a document nested too deep are
+ *  refused. */
+function parseYamlText(path: string, text: string): unknown {
+  const { doc, lines } = parseTree(path, text);
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) throw problem;
+  checkTree(path, doc, lines);
   return doc.toJS();
 }
 
-/** JSON.parse keeps the last of a repeated key without a word. Valid JSON is also YAML, so the YAML
- *  parser, which refuses a repeated key, is asked about the same text. Anything else it dislikes is
- *  left to JSON.parse, which has already accepted the text. */
-function refuseDuplicateKeys(path: string, text: string): void {
-  const dup = parseDocument(text, YAML_OPTIONS).errors.find((e) => e.code === "DUPLICATE_KEY");
-  if (dup) {
-    const where = dup.linePos?.[0];
-    throw new CliError("validation", `${path} holds a key more than once${where ? ` (line ${where.line}, column ${where.col})` : ""}.`);
-  }
+/** JSON.parse keeps the last of a repeated key without a word. Valid JSON is also YAML, so the same text
+ *  is walked as YAML. Anything else the YAML parser dislikes is left to JSON.parse, which has already
+ *  accepted the text. */
+function checkJsonTree(path: string, text: string): void {
+  const { doc, lines } = parseTree(path, text);
+  checkTree(path, doc, lines);
 }
 
 function readJson(path: string, text: string): unknown {
@@ -78,14 +128,15 @@ function readJson(path: string, text: string): unknown {
     const where = jsonProblem(err, text);
     throw new CliError("validation", `${path} is not valid JSON${where ? ` (${where})` : ""}.`);
   }
-  refuseDuplicateKeys(path, text);
+  checkJsonTree(path, text);
   return value;
 }
 
 function readYaml(path: string, text: string): unknown {
   try {
-    return parseYamlText(text);
+    return parseYamlText(path, text);
   } catch (err) {
+    if (err instanceof CliError) throw err;
     throw new CliError("validation", `${path} is not valid YAML (${yamlProblem(err)}).`);
   }
 }
@@ -104,12 +155,13 @@ export function parseConfigText(path: string, text: string): ConfigDocument {
     default:
       try {
         value = JSON.parse(text);
-        refuseDuplicateKeys(path, text);
+        checkJsonTree(path, text);
       } catch (err) {
         if (err instanceof CliError) throw err;
         try {
-          value = parseYamlText(text);
+          value = parseYamlText(path, text);
         } catch (err) {
+          if (err instanceof CliError) throw err;
           throw new CliError("validation", `${path} is neither valid JSON nor valid YAML (${yamlProblem(err)}).`);
         }
       }

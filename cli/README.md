@@ -157,7 +157,7 @@ barako apply -f cms.yaml --allow-destructive
 - `plan` exits 2 when the document or a section holds an error, 3 when a section has a conflict, 5 when it holds a refusal, and otherwise 0, destructive changes included. The failure is the usual error envelope with the plan in `details`.
 - Without `--allow-destructive`, `apply` posts `allowDestructive: false`. A plan with a destructive change is refused with code `conflict` and exit 3, nothing is applied, and the message names `--allow-destructive`.
 - `export` takes `--sections a,b` and `--types post,page`. `-f` writes a temporary file next to the target (mode 0600) and renames it over the target, so a crash leaves no partial file and an existing file ends private. A symlink at the target is refused. With `-o text` it also prints which sections were withheld and how many gaps the export has, so a partial export is not mistaken for a whole one.
-- A file over 10 MB is refused (exit 2) before it is read. YAML with an unknown tag, and JSON or YAML with a repeated key, are refused with exit 2.
+- A file over 10 MB is refused (exit 2) before it is read. YAML with an unknown tag, JSON or YAML with a repeated key, and a document nested past 200 levels are refused with exit 2.
 - Core gives `manage_config` to a signed-in user, not to an API key (it refuses `cap:manage_config`). Set `BARAKO_API_KEY` to that user's token. A 403 says so.
 - Needs `@baryodev/barako-client` 0.8.0 or later for the config calls, and a core with the config routes (6.0).
 

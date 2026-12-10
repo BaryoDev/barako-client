@@ -486,6 +486,48 @@ describe("a file that is too big, or reads two ways", () => {
     expect(yaml.code).toBe(2);
   });
 
+  it("checks a JSON object of 50000 keys in well under 3 seconds, for JSON and for YAML", async () => {
+    const entries = Array.from({ length: 50_000 }, (_, i) => `"key${i}":{"n":${i}}`).join(",");
+    const json = `{"version":1,${entries}}`;
+    const yaml = "version: 1\n" + Array.from({ length: 50_000 }, (_, i) => `key${i}: {n: ${i}}`).join("\n") + "\n";
+    for (const [name, text] of [["big.json", json], ["big.yaml", yaml]] as const) {
+      const started = Date.now();
+      const r = await cli(["plan", "-f", name], { files: { [name]: text }, reply: () => ({ body: EMPTY_PLAN }) });
+      expect(r.code, name).toBe(0);
+      expect(Date.now() - started, name).toBeLessThan(3000);
+      expect(Object.keys(r.calls[0]!.body.document)).toHaveLength(50_001);
+    }
+  });
+
+  it("still finds a repeated key at the end of 50000 keys, and one deep in the tree", async () => {
+    const entries = Array.from({ length: 50_000 }, (_, i) => `"key${i}":1`).join(",");
+    const last = await cli(["plan", "-f", "d.json"], { files: { "d.json": `{"version":1,${entries},"key7":2}` } });
+    expect(last.code).toBe(2);
+    expect(last.json.error.message).toMatch(/^d\.json holds a key more than once \(line 1, column \d+\)\.$/);
+
+    const depth = 90; // a map and an array each, 180 levels
+    const deep = `{"version":1,"a":${'{"x":['.repeat(depth)}{"k":1,"j":2,"k":3}${"]}".repeat(depth)}}`;
+    const r = await cli(["plan", "-f", "deep.json"], { files: { "deep.json": deep } });
+    expect(r.code).toBe(2);
+    expect(r.json.error.message).toMatch(/holds a key more than once/);
+
+    const yamlDeep = "version: 1\na:\n  - b:\n      c: 1\n      d: 2\n      c: 3\n";
+    expect((await cli(["plan", "-f", "deep.yaml"], { files: { "deep.yaml": yamlDeep } })).json.error.message).toBe("deep.yaml holds a key more than once (line 6, column 7).");
+  });
+
+  it("refuses a document nested past 200 levels as too deep, and does not skip the check", async () => {
+    const tooDeep = `{"version":1,"a":${"[".repeat(300)}${"]".repeat(300)}}`;
+    const r = await cli(["plan", "-f", "deep.json"], { files: { "deep.json": tooDeep } });
+    expect(r.code).toBe(2);
+    expect(r.calls).toHaveLength(0);
+    expect(r.json.error.message).toBe("deep.json is nested more than 200 levels deep.");
+    const y = await cli(["plan", "-f", "deep.yaml"], { files: { "deep.yaml": `version: 1\na: ${"[".repeat(300)}${"]".repeat(300)}\n` } });
+    expect(y.code).toBe(2);
+    expect(y.json.error.message).toMatch(/nested more than 200 levels deep|RESOURCE_EXHAUSTION/);
+    const ok = await cli(["plan", "-f", "ok.json"], { files: { "ok.json": `{"version":1,"a":${"[".repeat(150)}${"]".repeat(150)}}` }, reply: () => ({ body: EMPTY_PLAN }) });
+    expect(ok.code).toBe(0);
+  });
+
   it("the same key in two different objects is fine", async () => {
     const r = await cli(["plan", "-f", "ok.json"], { files: { "ok.json": '{"version":1,"a":{"name":"x"},"b":{"name":"y"}}' }, reply: () => ({ body: EMPTY_PLAN }) });
     expect(r.code).toBe(0);

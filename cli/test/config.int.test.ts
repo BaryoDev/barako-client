@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { configProbe } from "./config-support";
+import { clientVersionLoadedBy, configProbe } from "./config-support";
 
 // Exports the configuration of one instance, applies it to a fresh one, and asserts that a second
 // plan against the fresh one is empty. Skipped unless BARAKO_URL (the instance to export from) and
 // BARAKO_FRESH_URL (an instance with a database of its own that nothing has been applied to) are both
-// set. It also skips when BARAKO_CMS_TAG is 5.9.0, a release that predates the config routes (see
-// config-support.ts). On any other core, including master, a 404 from the export route fails the suite.
+// set. It also skips, with the reason, when BARAKO_CMS_TAG is 5.9.0 (it predates the config routes) or when
+// the built CLI loads a client older than 0.8.0 (see config-support.ts). On any other core, including
+// master, a 404 from the export route fails the suite.
 // Start both with cli/test/compose.yml. See cli/README.md.
 //
 // Core does not let an API key hold manage_config, so the CLI is given the token of the admin who
@@ -84,7 +85,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
   let tmp = "";
   let sourceToken = "";
   let freshToken = "";
-  let supported = true;
+  let skipReason = "";
   const file = () => join(tmp, "config.yaml");
 
   beforeAll(async () => {
@@ -93,9 +94,12 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     sourceToken = await signIn(SOURCE);
     freshToken = await signIn(FRESH);
     const probe = await call(SOURCE, "GET", "/api/config/export", undefined, sourceToken);
-    // Throws unless core answered 200, or 404 on a release that predates the routes.
-    if (configProbe(probe.status, process.env.BARAKO_CMS_TAG) === "skip") {
-      supported = false;
+    // Throws unless core answered 200, or 404 on a release that predates the routes. Skips, with the
+    // reason, when the client the built CLI loads is older than the config calls.
+    const outcome = configProbe(probe.status, process.env.BARAKO_CMS_TAG, clientVersionLoadedBy(MAIN));
+    if (outcome.action === "skip") {
+      skipReason = outcome.reason ?? "skipped";
+      console.warn(`barako config round trip skipped: ${skipReason}`);
       return;
     }
 
@@ -110,7 +114,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
   });
 
   it("exports to a YAML file, applies it to the fresh instance, and a second plan is empty", async (ctx) => {
-    if (!supported) ctx.skip();
+    if (skipReason) ctx.skip(skipReason);
 
     const exported = await barako(SOURCE, sourceToken, ["export", "-f", file()]);
     expect(exported.code, exported.stderr).toBe(0);
@@ -143,7 +147,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
   }, 120_000);
 
   it("the fresh instance now exports the same content types as the source", async (ctx) => {
-    if (!supported) ctx.skip();
+    if (skipReason) ctx.skip(skipReason);
 
     const a = await barako(SOURCE, sourceToken, ["export", "--sections", "contentTypes"]);
     const b = await barako(FRESH, freshToken, ["export", "--sections", "contentTypes"]);
@@ -155,7 +159,7 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
   }, 60_000);
 
   it("a document from a JSON file applies too, and a bad version is refused with exit 2", async (ctx) => {
-    if (!supported) ctx.skip();
+    if (skipReason) ctx.skip(skipReason);
 
     const name = join(tmp, `config-${randomBytes(3).toString("hex")}.json`);
     const exported = await barako(SOURCE, sourceToken, ["export", "-f", name, "--sections", "contentTypes"]);

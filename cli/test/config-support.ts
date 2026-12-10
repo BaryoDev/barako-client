@@ -1,11 +1,70 @@
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+
 /** Core releases without the config routes. The pinned 5.9.0 job is the one the round trip skips on. */
 export const PREDATES_CONFIG = ["5.9.0"];
 
-/** What the config round trip does with the answer of GET /api/config/export: `run` on 200, `skip` on a 404 from a
- *  core named in PREDATES_CONFIG, and a thrown error for anything else, so a broken master image fails. */
-export function configProbe(status: number, tag: string | undefined): "run" | "skip" {
-  if (status === 200) return "run";
-  if (status === 404 && PREDATES_CONFIG.includes(tag ?? "")) return "skip";
-  const core = tag ? `core ${tag}` : "a core with BARAKO_CMS_TAG not set";
-  throw new Error(`GET /api/config/export answered ${status} on ${core}. Only a 404 from ${PREDATES_CONFIG.join(", ")} (which predate the config routes) is skipped.`);
+/** The first client release with the config calls the CLI needs. */
+export const CLIENT_WITH_CONFIG = "0.8.0";
+
+/** True when `version` (major.minor.patch, a prerelease tag ignored) is at least `minimum`. */
+export function versionAtLeast(version: string, minimum: string): boolean {
+  const parts = (v: string) => v.split("-")[0]!.split(".").map((n) => Number(n));
+  const [a, b] = [parts(version), parts(minimum)];
+  for (let i = 0; i < 3; i++) {
+    const [x, y] = [a[i] ?? 0, b[i] ?? 0];
+    if (x !== y) return x > y;
+  }
+  return true;
+}
+
+/**
+ * The version of @baryodev/barako-client that the built CLI at `mainPath` loads: the package found by
+ * resolving it from that file, as node does, which is the registry copy in node_modules and not the
+ * source the unit tests alias. Undefined when it cannot be found.
+ */
+export function clientVersionLoadedBy(mainPath: string): string | undefined {
+  try {
+    let dir = dirname(createRequire(mainPath).resolve("@baryodev/barako-client"));
+    for (let i = 0; i < 6; i++, dir = dirname(dir)) {
+      const file = join(dir, "package.json");
+      if (!existsSync(file)) continue;
+      const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; version?: string };
+      if (pkg.name === "@baryodev/barako-client") return pkg.version;
+    }
+  } catch {
+    // Not installed, or no readable package.json.
+  }
+  return undefined;
+}
+
+export interface ConfigProbe {
+  action: "run" | "skip";
+  /** Why it skips, for the log and the skip note. */
+  reason?: string;
+}
+
+/**
+ * What the config round trip does. The answer of GET /api/config/export is judged first: 200 runs, a 404
+ * from a core named in PREDATES_CONFIG skips, and anything else throws, so a broken master image fails.
+ * Then the client the built CLI loads: below 0.8.0 it has no config calls and every command would exit
+ * 1, so the test skips and names that version. Once the release moves the CLI's lock to 0.8.0 this
+ * stops skipping.
+ */
+export function configProbe(status: number, tag: string | undefined, clientVersion?: string): ConfigProbe {
+  if (status === 404 && PREDATES_CONFIG.includes(tag ?? "")) {
+    return { action: "skip", reason: `core ${tag} predates the config routes` };
+  }
+  if (status !== 200) {
+    const core = tag ? `core ${tag}` : "a core with BARAKO_CMS_TAG not set";
+    throw new Error(`GET /api/config/export answered ${status} on ${core}. Only a 404 from ${PREDATES_CONFIG.join(", ")} (which predate the config routes) is skipped.`);
+  }
+  if (clientVersion !== undefined && !versionAtLeast(clientVersion, CLIENT_WITH_CONFIG)) {
+    return {
+      action: "skip",
+      reason: `the built CLI loads @baryodev/barako-client ${clientVersion}, and the config commands need ${CLIENT_WITH_CONFIG} or later. Move the CLI's lock to ${CLIENT_WITH_CONFIG} after the client release.`,
+    };
+  }
+  return { action: "run" };
 }
