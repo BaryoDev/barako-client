@@ -1,7 +1,7 @@
 import { BarakoError, type ConfigDocument } from "@baryodev/barako-client";
 import { configCalls } from "../client-api";
 import { formatConfig, parseConfigText } from "../config-file";
-import { CliError, toCliError } from "../output";
+import { CliError, escapeControls as esc, toCliError } from "../output";
 import { commands, type ArgSpec, type Command, type RunContext } from "../registry";
 
 const FILE: ArgSpec = {
@@ -104,19 +104,19 @@ export function planText(plan: PlanResult, hint = true): string {
   } else {
     out.push(`${plural(changes.length, "change", "changes")} planned: ${count("create")} create, ${count("change")} change, ${count("destructive")} destructive.`);
   }
-  for (const e of plan.errors) out.push(`Error: ${e}`);
-  for (const r of plan.refusals) out.push(`Refused: ${r}`);
+  for (const e of plan.errors) out.push(`Error: ${esc(e)}`);
+  for (const r of plan.refusals) out.push(`Refused: ${esc(r)}`);
   for (const s of plan.sections) {
     if (!s.changes.length && !s.errors.length && !s.refusals.length && !s.conflicts.length && !s.notes.length) continue;
-    out.push("", s.section);
+    out.push("", esc(s.section));
     for (const c of s.changes) {
-      out.push(`  ${c.kind.padEnd(11)} ${c.key}  ${c.summary}`.trimEnd());
-      for (const d of c.details) out.push(`      ${d}`);
+      out.push(`  ${esc(c.kind).padEnd(11)} ${esc(c.key)}  ${esc(c.summary)}`.trimEnd());
+      for (const d of c.details) out.push(`      ${esc(d)}`);
     }
-    for (const e of s.errors) out.push(`  error: ${e}`);
-    for (const r of s.refusals) out.push(`  refused: ${r}`);
-    for (const c of s.conflicts) out.push(`  conflict: ${c}`);
-    for (const n of s.notes) out.push(`  note: ${n}`);
+    for (const e of s.errors) out.push(`  error: ${esc(e)}`);
+    for (const r of s.refusals) out.push(`  refused: ${esc(r)}`);
+    for (const c of s.conflicts) out.push(`  conflict: ${esc(c)}`);
+    for (const n of s.notes) out.push(`  note: ${esc(n)}`);
   }
   if (hint && plan.hasDestructiveChanges && !plan.applied) {
     out.push("", "This plan holds destructive changes. Apply needs --allow-destructive.");
@@ -186,6 +186,7 @@ export function configFailure(err: unknown, ctx: RunContext, allowDestructive: b
     const title = text(body.title) || text(body.message) || DEFAULT_TITLES[err.status] || base.message;
     message = lines.length ? `${title} ${lines.join(" ")}` : title;
   }
+  if (err.status === 403 && !plan) message += " An API key cannot hold manage_config. Use the token of a user who has it.";
   if (plan && ctx.format === "text" && plan.sections.length) message += "\n" + planText(plan, false);
   return new CliError(base.code, message, { status: err.status, details: err.body });
 }
@@ -248,7 +249,7 @@ const exportCommand: Command = {
     JSON_FLAG,
   ],
   humanDefault: true,
-  text: (r) => (isObject(r) && written.has(r) ? `Wrote ${r.written as string} (${plural((r.sections as string[]).length, "section", "sections")}).` : formatConfig(r as ConfigDocument).trimEnd()),
+  text: (r) => (isObject(r) && written.has(r) ? `Wrote ${esc(r.written as string)} (${plural((r.sections as string[]).length, "section", "sections")}).` : formatConfig(r as ConfigDocument).trimEnd()),
   async run(ctx, args) {
     const out = args.out;
     if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-o needs a file name.");

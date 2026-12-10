@@ -3,7 +3,7 @@ import type { BarakoClient, ResourceDefinition } from "@baryodev/barako-client";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { connect, type Env } from "./connect";
-import { CliError, render, scrubText, toCliError, type Outcome } from "./output";
+import { CliError, escapeControls, render, scrubText, toCliError, type Outcome } from "./output";
 import { commands, type ArgSpec, type Command, type Stdio } from "./registry";
 import { loadResourcesFile } from "./resources-file";
 import "./commands/config";
@@ -137,11 +137,16 @@ function coerce(spec: ArgSpec, v: string | boolean): unknown {
   return v;
 }
 
+/** Text mode output. Whatever a server or a file put in a string, no control character reaches the
+ *  terminal: only the line breaks and tabs the CLI writes itself stay. */
 function toText(outcome: Outcome, command?: Command): string {
-  if (!outcome.ok) return `error (${outcome.error.code}): ${outcome.error.message}\n`;
-  const r = outcome.result;
-  if (command?.text) return command.text(r) + "\n";
-  return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
+  const text = (() => {
+    if (!outcome.ok) return `error (${outcome.error.code}): ${outcome.error.message}\n`;
+    const r = outcome.result;
+    if (command?.text) return command.text(r) + "\n";
+    return (typeof r === "string" ? r : JSON.stringify(r, null, 2)) + "\n";
+  })();
+  return escapeControls(text, "\n\t");
 }
 
 /** Every key candidate to scrub: the env key plus the contents of any key file named

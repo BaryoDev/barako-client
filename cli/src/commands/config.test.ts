@@ -209,6 +209,50 @@ describe("barako apply", () => {
   });
 });
 
+describe("control characters from the server", () => {
+  const HOSTILE = {
+    ...PLAN_ONE,
+    errors: ["bad \u001b[31m doc"],
+    sections: [
+      {
+        section: "sec\u001b]0;x\u0007",
+        changes: [{ key: "k\u001b[2Jey", kind: "create", summary: "sum\u009bmary\u001b[2J", details: ["d\u001b[H\r"] }],
+        errors: ["e\u009b"],
+        refusals: [],
+        conflicts: [],
+        notes: ["n\u001b"],
+      },
+    ],
+  };
+  const clean = (text: string) => {
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  };
+
+  it("are written out, not printed, in the text of a plan", async () => {
+    const r = await cli(["plan", "-f", "cms.json"], { files: FILES, reply: () => ({ body: HOSTILE }) });
+    expect(r.code).toBe(0);
+    clean(r.out);
+    expect(r.out).toContain("k\\u001b[2Jey");
+    expect(r.out).toContain("sum\\u009bmary\\u001b[2J");
+    expect(r.out).toContain("d\\u001b[H\\u000d");
+  });
+
+  it("are written out in a refusal and in the file name of an export", async () => {
+    const r = await cli(["apply", "-f", "cms.json"], { files: FILES, reply: () => ({ status: 409, body: { ...HOSTILE, title: "T\u001b[2J" } }) });
+    expect(r.code).toBe(3);
+    clean(r.err);
+    expect(r.err).toContain("T\\u001b[2J");
+    const e = await cli(["export", "-o", "a\u001b[2J.yaml"], { reply: () => ({ body: { version: 1 } }) });
+    clean(e.out);
+  });
+
+  it("stay as JSON escapes with --json", async () => {
+    const r = await cli(["plan", "-f", "cms.json", "--json"], { files: FILES, reply: () => ({ body: HOSTILE }) });
+    clean(r.out);
+    expect(r.json.result.sections[0].changes[0].key).toBe("k\u001b[2Jey");
+  });
+});
+
 describe("barako export", () => {
   const DOC_OUT = { version: 1, exportedAt: "2026-12-10T00:00:00Z", gaps: { roles: ["a stored secret"] }, withheld: ["tenants"], contentTypes: { post: { fields: [] } } };
 
@@ -261,6 +305,7 @@ describe("barako export", () => {
   it("writes no file when the server refuses", async () => {
     const r = await cli(["export", "-o", "out.yaml"], { reply: () => ({ status: 403, body: { title: "Forbidden", errors: { capability: ["manage_config is required"] } } }) });
     expect(r.code).toBe(5);
+    expect(r.err).toContain("An API key cannot hold manage_config.");
     expect(r.wrote).toEqual({});
   });
 
