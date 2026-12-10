@@ -3,7 +3,7 @@
 // command would die. Reading them from the namespace lets the old commands run on 0.5.0 and gives
 // the new verbs a clear error.
 import * as clientModule from "@baryodev/barako-client";
-import type { AddFieldInput, AddFieldResult, BarakoClient, ResourceDefinition, ResourceRoute, ResourceVerb } from "@baryodev/barako-client";
+import type { AddFieldInput, AddFieldResult, BarakoClient, ConfigResource, ResourceDefinition, ResourceRoute, ResourceVerb } from "@baryodev/barako-client";
 import { CliError } from "./output";
 
 /** The values the CLI reads from the client only when a generic verb runs. */
@@ -48,4 +48,15 @@ export function addFieldCall(client: BarakoClient): (name: string, field: AddFie
   const types = (client as Partial<BarakoClient>).contentTypes;
   if (typeof types?.addField !== "function") throw new CliError("usage", NO_ADD_FIELD);
   return (name, field) => types.addField(name, field);
+}
+
+const NO_CONFIG = "The config commands need @baryodev/barako-client 0.8.0 or later. Update it, then try again.";
+
+/** The client's config calls, or a usage error when the client has none (before 0.8.0). */
+export function configCalls(client: BarakoClient): ConfigResource {
+  const config = (client as Partial<BarakoClient>).config;
+  if (typeof config?.export !== "function" || typeof config.plan !== "function" || typeof config.apply !== "function") {
+    throw new CliError("usage", NO_CONFIG);
+  }
+  return config;
 }

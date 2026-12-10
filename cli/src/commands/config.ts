@@ -1,0 +1,279 @@
+import { BarakoError, type ConfigDocument } from "@baryodev/barako-client";
+import { configCalls } from "../client-api";
+import { formatConfig, parseConfigText } from "../config-file";
+import { CliError, toCliError } from "../output";
+import { commands, type ArgSpec, type Command, type RunContext } from "../registry";
+
+const FILE: ArgSpec = {
+  name: "file",
+  short: "f",
+  kind: "flag",
+  type: "string",
+  required: true,
+  description: "The configuration document. A .yaml or .yml file is read as YAML, a .json file as JSON, any other name as JSON, then YAML.",
+};
+const JSON_FLAG: ArgSpec = {
+  name: "json",
+  kind: "flag",
+  type: "boolean",
+  description: "Print one line of JSON, the way the other commands do, instead of text.",
+};
+
+/** Keys an export writes about itself. They are not sections. */
+const METADATA = new Set(["version", "exportedAt", "gaps", "withheld", "contentsWithheld"]);
+
+export interface PlanChange {
+  key: string;
+  kind: string;
+  summary: string;
+  details: string[];
+}
+
+export interface PlanSection {
+  section: string;
+  changes: PlanChange[];
+  errors: string[];
+  refusals: string[];
+  conflicts: string[];
+  notes: string[];
+}
+
+/** What plan and apply print with `--json`: core's own names, in a fixed order. */
+export interface PlanResult {
+  applied: boolean;
+  hasDestructiveChanges: boolean;
+  isEmpty: boolean;
+  errors: string[];
+  refusals: string[];
+  sections: PlanSection[];
+}
+
+function strings(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+function text(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Core's plan with every key present and in the same order, whatever the server left out. The two
+ *  flags are worked out from the changes, so they hold on a server that does not send them. */
+export function toPlanResult(raw: unknown): PlanResult {
+  const r = isObject(raw) ? raw : {};
+  const sections: PlanSection[] = (Array.isArray(r.sections) ? r.sections : []).filter(isObject).map((s) => ({
+    section: text(s.section),
+    changes: (Array.isArray(s.changes) ? s.changes : []).filter(isObject).map((c) => ({
+      key: text(c.key),
+      kind: text(c.kind),
+      summary: text(c.summary),
+      details: strings(c.details),
+    })),
+    errors: strings(s.errors),
+    refusals: strings(s.refusals),
+    conflicts: strings(s.conflicts),
+    notes: strings(s.notes),
+  }));
+  const changes = sections.flatMap((s) => s.changes);
+  return {
+    applied: r.applied === true,
+    hasDestructiveChanges: changes.some((c) => c.kind === "destructive"),
+    isEmpty: changes.length === 0,
+    errors: strings(r.errors),
+    refusals: strings(r.refusals),
+    sections,
+  };
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** The plan as lines a person reads. */
+export function planText(plan: PlanResult, hint = true): string {
+  const changes = plan.sections.flatMap((s) => s.changes);
+  const count = (kind: string) => changes.filter((c) => c.kind === kind).length;
+  const out: string[] = [];
+  if (plan.applied) {
+    out.push(plan.isEmpty ? "Nothing to apply. The instance already matches the document." : `Applied ${plural(changes.length, "change", "changes")}.`);
+  } else if (plan.isEmpty) {
+    out.push("Nothing to change.");
+  } else {
+    out.push(`${plural(changes.length, "change", "changes")} planned: ${count("create")} create, ${count("change")} change, ${count("destructive")} destructive.`);
+  }
+  for (const e of plan.errors) out.push(`Error: ${e}`);
+  for (const r of plan.refusals) out.push(`Refused: ${r}`);
+  for (const s of plan.sections) {
+    if (!s.changes.length && !s.errors.length && !s.refusals.length && !s.conflicts.length && !s.notes.length) continue;
+    out.push("", s.section);
+    for (const c of s.changes) {
+      out.push(`  ${c.kind.padEnd(11)} ${c.key}  ${c.summary}`.trimEnd());
+      for (const d of c.details) out.push(`      ${d}`);
+    }
+    for (const e of s.errors) out.push(`  error: ${e}`);
+    for (const r of s.refusals) out.push(`  refused: ${r}`);
+    for (const c of s.conflicts) out.push(`  conflict: ${c}`);
+    for (const n of s.notes) out.push(`  note: ${n}`);
+  }
+  if (hint && plan.hasDestructiveChanges && !plan.applied) {
+    out.push("", "This plan holds destructive changes. Apply needs --allow-destructive.");
+  }
+  return out.join("\n");
+}
+
+/** Reads and parses the file named by -f. */
+function readDocument(ctx: RunContext, args: Record<string, unknown>): ConfigDocument {
+  const path = args.file as string;
+  let raw: string;
+  try {
+    raw = ctx.readFile(path);
+  } catch {
+    throw new CliError("usage", `Cannot read the file ${path}.`);
+  }
+  return parseConfigText(path, raw);
+}
+
+const DEFAULT_TITLES: Record<number, string> = {
+  400: "The server could not read the document.",
+  403: "The key may not make a change the document asks for.",
+  409: "The server refused the change.",
+  422: "The server refused the change.",
+};
+
+/** The messages of a problem detail `errors` member, which is a list or a map from a field to a list. */
+function problemErrors(errors: unknown): string[] {
+  if (Array.isArray(errors)) {
+    return errors.flatMap((e) => (typeof e === "string" ? [e] : isObject(e) && typeof e.message === "string" ? [e.message] : []));
+  }
+  if (!isObject(errors)) return [];
+  return Object.entries(errors).flatMap(([field, v]) => {
+    const list = typeof v === "string" ? [v] : strings(v);
+    return list.map((m) => `${field}: ${m}`);
+  });
+}
+
+/** Everything a refusal body says: a problem detail's detail and errors, and a plan's errors,
+ *  refusals and conflicts. */
+function refusalLines(body: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  if (typeof body.detail === "string" && body.detail) lines.push(body.detail);
+  lines.push(...problemErrors(body.errors), ...strings(body.refusals));
+  if (Array.isArray(body.sections)) {
+    for (const s of body.sections.filter(isObject)) {
+      const name = text(s.section);
+      for (const m of [...strings(s.errors), ...strings(s.refusals), ...strings(s.conflicts)]) lines.push(name ? `${name}: ${m}` : m);
+    }
+  }
+  return lines;
+}
+
+/** A refusal from core as a CliError. The exit code follows the status. The message holds the problem
+ *  title and every error. Core answers a refused plan or apply with the plan itself, so text mode adds it. */
+export function configFailure(err: unknown, ctx: RunContext, allowDestructive: boolean): CliError {
+  const base = toCliError(err);
+  if (!(err instanceof BarakoError) || err.status === 0 || !isObject(err.body)) return base;
+  const body = err.body;
+  const isPlan = Array.isArray(body.sections);
+  const plan = isPlan ? toPlanResult(body) : undefined;
+  const lines = refusalLines(body);
+  let message: string;
+  if (err.status === 409 && plan?.hasDestructiveChanges && !allowDestructive && lines.length === 0) {
+    message = "The document holds destructive changes, so nothing was applied. Review the plan, then run apply again with --allow-destructive.";
+  } else {
+    const title = text(body.title) || text(body.message) || DEFAULT_TITLES[err.status] || base.message;
+    message = lines.length ? `${title} ${lines.join(" ")}` : title;
+  }
+  if (plan && ctx.format === "text" && plan.sections.length) message += "\n" + planText(plan, false);
+  return new CliError(base.code, message, { status: err.status, details: err.body });
+}
+
+const planCommand: Command = {
+  name: "plan",
+  summary: "Show what applying a configuration document would change. Changes nothing. Needs manage_config.",
+  args: [FILE, JSON_FLAG],
+  humanDefault: true,
+  text: (r) => planText(r as PlanResult),
+  async run(ctx, args) {
+    const document = readDocument(ctx, args);
+    try {
+      return toPlanResult(await configCalls(ctx.client).plan(document));
+    } catch (err) {
+      throw configFailure(err, ctx, false);
+    }
+  },
+};
+
+const applyCommand: Command = {
+  name: "apply",
+  summary: "Apply a configuration document, all of it or none. A destructive change needs --allow-destructive. Needs manage_config.",
+  args: [
+    FILE,
+    { name: "allow-destructive", kind: "flag", type: "boolean", description: "Allow the changes the plan marks destructive. Without it, a plan that holds one is shown and refused." },
+    JSON_FLAG,
+  ],
+  humanDefault: true,
+  text: (r) => planText(r as PlanResult),
+  async run(ctx, args) {
+    const document = readDocument(ctx, args);
+    const allowDestructive = args["allow-destructive"] === true;
+    try {
+      return toPlanResult(await configCalls(ctx.client).apply(document, { allowDestructive }));
+    } catch (err) {
+      throw configFailure(err, ctx, allowDestructive);
+    }
+  },
+};
+
+/** The result of an export written to a file, told apart from a document by identity. */
+const written = new WeakSet<object>();
+
+function list(args: Record<string, unknown>, name: string): string[] | undefined {
+  const v = args[name];
+  if (typeof v !== "string") return undefined;
+  const items = v.split(",").map((s) => s.trim()).filter(Boolean);
+  if (items.length === 0) throw new CliError("usage", `--${name} needs at least one name. Leave it out to export everything.`);
+  return items;
+}
+
+const exportCommand: Command = {
+  name: "export",
+  summary: "Write the instance's configuration as one document to stdout, or to a file with -o. A .yaml or .yml file gets YAML. Needs manage_config.",
+  args: [
+    { name: "out", short: "o", kind: "flag", type: "string", description: "Write the document to this file instead of stdout. The file is private to you. Here -o is the file, and --output still picks json or text." },
+    { name: "sections", kind: "flag", type: "string", description: "Only these sections, comma separated." },
+    { name: "types", kind: "flag", type: "string", description: "Only these content types in contentTypes and contents, comma separated." },
+    JSON_FLAG,
+  ],
+  humanDefault: true,
+  text: (r) => (isObject(r) && written.has(r) ? `Wrote ${r.written as string} (${plural((r.sections as string[]).length, "section", "sections")}).` : formatConfig(r as ConfigDocument).trimEnd()),
+  async run(ctx, args) {
+    const out = args.out;
+    if (typeof out === "string" && out.trim() === "") throw new CliError("usage", "-o needs a file name.");
+    if (typeof out === "string" && !ctx.writeFile) throw new CliError("usage", "This run cannot write files.");
+    let doc: ConfigDocument;
+    try {
+      doc = await configCalls(ctx.client).export({ sections: list(args, "sections"), types: list(args, "types") });
+    } catch (err) {
+      throw configFailure(err, ctx, false);
+    }
+    if (typeof out !== "string") return doc;
+    try {
+      ctx.writeFile!(out, formatConfig(doc, out));
+    } catch {
+      throw new CliError("usage", `Cannot write the file ${out}.`);
+    }
+    const result = {
+      written: out,
+      sections: Object.keys(doc).filter((k) => !METADATA.has(k)),
+      withheld: strings(doc.withheld),
+      gaps: isObject(doc.gaps) ? doc.gaps : {},
+    };
+    written.add(result);
+    return result;
+  },
+};
+
+commands.push(planCommand, applyCommand, exportCommand);
