@@ -53,7 +53,8 @@ export interface PublicBySlugOptions extends CallOptions {
    * A preview token from `POST /api/preview`, to read an entry that is not published yet. The
    * server reads it from the `preview` query parameter only, so it is sent there. The request
    * asks fetch not to cache the answer, and the token is replaced by `***` in any error this call
-   * throws. A token the server does not accept (wrong, expired, for another entry) is not an
+   * throws. Like any credential it is refused over plain http to a host that is not loopback, unless
+   * the client sets `allowInsecureHttp`; nothing is sent then. A token the server does not accept (wrong, expired, for another entry) is not an
    * error: the answer is the published entry, or `null` when there is none. An empty string adds
    * nothing to the request.
    */

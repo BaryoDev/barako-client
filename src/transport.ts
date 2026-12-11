@@ -29,7 +29,7 @@ export interface RequestOptions extends CallOptions {
   noStore?: boolean;
   /** Strings that must not appear in an error from this request, in the message or in a string
    *  inside the body. Each is replaced by `***`, as sent and as percent-encoded. For a secret that
-   *  has to travel in the URL. */
+   *  has to travel in the URL. A request with any also passes the plain http guard. */
   redact?: readonly string[];
 }
 
@@ -94,8 +94,9 @@ export class Transport {
     if (tenant) headers["X-Tenant"] = tenant;
     // Per-request headers win (e.g. X-Tenant on login before a token exists).
     Object.assign(headers, opts.headers);
-    // Anything that carries a credential passes the plain http guard first, so no path skips it.
-    if (opts.credentialed || Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) {
+    // Anything that carries a credential passes the plain http guard first, so no path skips it. A
+    // request with a secret to redact carries one in its URL.
+    if (opts.credentialed || opts.redact?.length || Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) {
       this.guard();
     }
 
