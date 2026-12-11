@@ -261,16 +261,17 @@ const posts = await cms.public.list("post", {
 });
 
 // A draft, with a token from POST /api/preview. Never cached, and the token is left out of errors.
-const draft = await cms.public.bySlug("post", params.slug, { preview: searchParams.preview });
+const p = searchParams.preview; // string | string[] | undefined in a Next.js page
+const draft = await cms.public.bySlug("post", params.slug, { preview: typeof p === "string" ? p : undefined });
 ```
 
 The operators are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `has` and `near`. The server allows at
-most 5 includes and 5 filters, one sort, and a filter value of 256 characters, and answers 400 past
-them or for a field the content type does not mark Public. `include`, `filter` and `sort` exist from
-barakoCMS 4.0, and `has` from 4.6. A preview token is sent as the `preview` query parameter, the only
+most 5 includes and 5 filters, one sort, and (from 4.6) a filter value of 256 characters, and answers
+400 past them or for a field the content type does not mark Public. `include`, `filter` and `sort`
+exist from barakoCMS 4.0, and `has` from 4.6. A preview token is sent as the `preview` query parameter, the only
 place the server reads it, and a token the server does not accept returns the published entry or
 `null`. The token is refused over plain http to a host that is not loopback, like any credential.
-An option you leave out, or an empty array, adds nothing to the request.
+An option you leave out, an empty array and a blank token add nothing to the request.
 
 ### Errors
 
