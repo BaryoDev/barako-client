@@ -1,9 +1,10 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { createClient, BarakoError, type PublicFilter, type PublicListQuery } from "./index";
+import { MIN_SECRET_LENGTH, redactError, redactText } from "./http";
 
 const BASE = "https://cms.test/barakocms-api";
-const TOKEN = "pv.tok en&x=1é/+";
+const TOKEN = "pv.tok en&x=1é/+ Zk9-tail";
 const ENCODED_TOKEN = encodeURIComponent(TOKEN);
 
 type Reply = { status?: number; body?: unknown; text?: string; throws?: (url: string) => Error };
@@ -54,7 +55,7 @@ describe("public.list and bySlug, a call with no new option", () => {
   });
 
   it("sends bySlug with no query and no cache setting, with or without a call option", async () => {
-    for (const opts of [undefined, {}, { timeoutMs: 1000 }, { preview: "" }]) {
+    for (const opts of [undefined, {}, { timeoutMs: 1000 }, { preview: "" }, { preview: "  " }, { preview: "\n\t" }]) {
       const { cms, calls } = setup([{ body: { id: "1", contentType: "post", data: {} } }]);
       await cms.public.bySlug("post", "hello", opts);
       expect(calls[0]!.url).toBe(`${LIST}/hello`);
@@ -68,6 +69,26 @@ describe("public.list and bySlug, a call with no new option", () => {
     const headers = calls[0]!.init.headers as Record<string, string>;
     expect(headers["X-Tenant"]).toBe("acme");
     expect(headers["Authorization"]).toBeUndefined();
+  });
+});
+
+describe("an options object from plain JavaScript", () => {
+  it("is read for include, filter and sort only when each is of the right kind, and a wrong kind adds nothing", async () => {
+    const wrong = [
+      { include: "Author" },
+      { include: { 0: "Author", length: 1 } },
+      { filter: "Author" },
+      { filter: { field: "A", op: "eq", value: "1" } },
+      { sort: 5 },
+      { sort: true },
+      { sort: null },
+      { include: null, filter: null },
+    ];
+    for (const extra of wrong) {
+      const { cms, url } = setup();
+      await cms.public.list("post", { page: 1, ...extra } as unknown as PublicListQuery);
+      expect(url()).toBe(`${LIST}?page=1`);
+    }
   });
 });
 
@@ -275,6 +296,19 @@ describe("preview", () => {
     expect(calls.map((c) => c.init.cache)).toEqual(["no-store", "no-store"]);
   });
 
+  it("is no token when it is blank, and is sent as it is when it is not", async () => {
+    for (const blank of ["", " ", "  ", "\n", "\t \n"]) {
+      const { cms, calls } = setup([{ body: post }]);
+      await cms.public.bySlug("post", "hello", { preview: blank });
+      expect(calls[0]!.url).toBe(`${LIST}/hello`);
+      expect("cache" in calls[0]!.init).toBe(false);
+    }
+    const { cms, calls } = setup([{ body: post }]);
+    await cms.public.bySlug("post", "hello", { preview: " abc " });
+    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=%20abc%20`);
+    expect(calls[0]!.init.cache).toBe("no-store");
+  });
+
   it("is null for a 404, as bySlug is without a token", async () => {
     const { cms } = setup([{ status: 404, text: "not found" }]);
     await expect(cms.public.bySlug("post", "hello", { preview: "abc123" })).resolves.toBeNull();
@@ -342,21 +376,23 @@ describe("preview", () => {
     expect(Object.getOwnPropertyNames(e)).not.toContain("url");
   });
 
-  it("is nowhere in the error for a call aborted while the request is out", async () => {
-    let started!: () => void;
-    const began = new Promise<void>((resolve) => (started = resolve));
-    const never = (async () => {
-      started();
+  it("is nowhere in the error for a call aborted while the request is out, whatever the abort reason quotes", async () => {
+    let started!: (url: string) => void;
+    const began = new Promise<string>((resolve) => (started = resolve));
+    // Like a runtime whose abort error quotes the request.
+    const never = (async (url: string) => {
+      started(url);
       return new Promise<Response>(() => {});
     }) as unknown as typeof fetch;
     const controller = new AbortController();
     const cms = createClient({ baseUrl: BASE, fetch: never });
     const call = cms.public.bySlug("post", "hello", { preview: TOKEN, signal: controller.signal }).catch((x) => x);
-    await began;
-    controller.abort();
+    const url = await began;
+    controller.abort(Object.assign(new Error(`The operation to ${url} was aborted`), { url }));
     const e = await call;
     expect(e).toBeInstanceOf(BarakoError);
     expect(e.code).toBe("aborted");
+    expect(url).toContain(ENCODED_TOKEN);
     expect(leaks(inspect(e, { showHidden: true, depth: 10 }))).toBe(false);
   });
 
@@ -418,8 +454,105 @@ describe("preview over plain http", () => {
     const { cms, calls } = on("http://cms.example.com/api");
     await cms.public.bySlug("post", "hello");
     await cms.public.bySlug("post", "hello", { preview: "" });
+    await cms.public.bySlug("post", "hello", { preview: "  " });
     await cms.public.list("post", { include: ["A"], filter: [eq("A", "b")], sort: "-A" });
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
+  });
+});
+
+describe("a secret in a text that is cut", () => {
+  // 32 random bytes, base64url: what POST /api/preview issues.
+  const SHARE = "kQ3v9Xr2LmN8pT5zWc1YbHd7JfA4sUe0GxVn6RiMoBq";
+  const SECRETS = [SHARE, TOKEN];
+  // Where the quoted URL ends in the text. The text is cut near 500 characters, so these put the cut
+  // before, inside and after the secret, and the end of the secret on the cut itself.
+  const ENDS = [480, 490, 495, 496, 497, 498, 499, 500, 501, 502, 510];
+
+  const urlOf = (secret: string) => `${LIST}/hello?preview=${encodeURIComponent(secret)}`;
+  /** A text that quotes the URL and whose URL ends at `end`. */
+  const quoting = (secret: string, end: number) => {
+    const url = urlOf(secret);
+    return `${"x".repeat(end - url.length - 1)} ${url}</p><p>${"y".repeat(100)}`;
+  };
+  /** No run of 8 characters of the secret, in either form, is anywhere in `whole`. */
+  function noPrefix(whole: string, secret: string) {
+    for (const form of [secret, encodeURIComponent(secret)]) {
+      for (let i = 0; i + 8 <= form.length; i++) expect(whole.includes(form.slice(i, i + 8))).toBe(false);
+    }
+  }
+  const whole = (e: unknown) => inspect(e, { showHidden: true, depth: 10 });
+
+  it("uses a 43 character key and a token over the minimum length", () => {
+    expect(SHARE).toHaveLength(43);
+    expect(TOKEN.length).toBeGreaterThanOrEqual(MIN_SECRET_LENGTH);
+  });
+
+  it("is not left in part in the body of a non JSON error that quotes the request", async () => {
+    for (const secret of SECRETS) {
+      for (const end of ENDS) {
+        const { cms } = setup([{ status: 502, text: quoting(secret, end) }]);
+        const e = await cms.public.bySlug("post", "hello", { preview: secret }).catch((x) => x);
+        expect(e.status).toBe(502);
+        expect(e.body.length).toBeLessThanOrEqual(500);
+        expect(e.body.startsWith("xxx")).toBe(true);
+        noPrefix(whole(e), secret);
+      }
+    }
+  });
+
+  it("is not left in part in the body of a 200 that is not JSON", async () => {
+    for (const secret of SECRETS) {
+      for (const end of ENDS) {
+        const { cms } = setup([{ status: 200, text: quoting(secret, end) }]);
+        const e = await cms.public.bySlug("post", "hello", { preview: secret }).catch((x) => x);
+        expect(e.code).toBe("invalid-json");
+        expect(e.body.length).toBeLessThanOrEqual(500);
+        noPrefix(whole(e), secret);
+      }
+    }
+  });
+
+  it("is not left in part in a network error whose message is longer than the cut", async () => {
+    for (const secret of SECRETS) {
+      for (const end of ENDS) {
+        const { cms } = setup([{ throws: () => new TypeError(quoting(secret, end)) }]);
+        const e = await cms.public.bySlug("post", "hello", { preview: secret }).catch((x) => x);
+        expect(e.code).toBe("network");
+        expect(e.message.startsWith("Network error: xxx")).toBe(true);
+        noPrefix(whole(e), secret);
+      }
+    }
+  });
+
+  it("is not redacted when the string is shorter than the minimum, and is when it is not", () => {
+    const short = "a".repeat(MIN_SECRET_LENGTH - 1);
+    const long = "a".repeat(MIN_SECRET_LENGTH);
+    expect(redactText(`Bad ${short} path`, [short])).toBe(`Bad ${short} path`);
+    expect(redactText("Bad request path", ["a", ""])).toBe("Bad request path");
+    expect(redactText(`Bad ${long} path`, [long])).toBe("Bad *** path");
+  });
+
+  it("is replaced in its raw and percent-encoded forms, every time it occurs", () => {
+    const secret = "pv.a b&c=d/e+f é longer";
+    expect(redactText(`${secret} and ${encodeURIComponent(secret)} and ${secret}`, [secret])).toBe("*** and *** and ***");
+  });
+
+  it("leaves every other field of the error as it was", () => {
+    const e = new BarakoError(409, `seen ${SHARE}`, { a: [SHARE, 1, null], b: { c: SHARE } }, {
+      code: "timeout",
+      outcomeUnknown: true,
+      stepUpRequired: true,
+    });
+    const r = redactError(e, [SHARE]) as BarakoError;
+    expect(r).toBeInstanceOf(BarakoError);
+    expect(r).toMatchObject({ status: 409, code: "timeout", outcomeUnknown: true, stepUpRequired: true, message: "seen ***" });
+    expect(r.body).toEqual({ a: ["***", 1, null], b: { c: "***" } });
+    const plain = redactError(new BarakoError(404, "gone"), [SHARE]) as BarakoError;
+    expect(plain.code).toBeUndefined();
+    expect(plain.outcomeUnknown).toBeUndefined();
+    expect(plain.stepUpRequired).toBeUndefined();
+    const other = new Error(`x ${SHARE}`);
+    expect(redactError(other, [SHARE])).toBe(other);
   });
 });
 
