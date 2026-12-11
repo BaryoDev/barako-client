@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+The library, `@baryodev/barako-client`.
+
+- `public.list` takes `include`, `filter` and `sort` next to `page` and `pageSize`, and `public.bySlug` takes a `preview` token as a third argument next to `signal` and `timeoutMs`. `include` is a list of reference fields, sent as one `include` parameter. `filter` is a list of `{ field, op, value }`, each sent as its own `filter[field][op]=value`, in order, and `op` is one of `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `has` or `near` (a point for `near`). `sort` is `"field"`, `"-field"` or `{ field, direction }`, and the server takes one. An option that is not set, an empty array and an empty string add nothing, so a call that compiled before sends the same request. A value is percent-encoded, a filter value that is not text, a boolean or a finite number and an include name with a comma are refused before any request. The server limits (5 includes, 5 filters, 256 characters a value) are not checked in the client. `has` needs barakoCMS 4.6, the rest 4.0.
+- The preview token is sent as the `preview` query parameter, the only place the server reads it. The request asks fetch for `cache: "no-store"`, the token is replaced by `***` in the message and body of any error from that call, and the token is refused over plain http to a host that is not loopback, as every credential is. A token the server does not accept is not an error: the call returns the published entry, or `null`.
+- New types `PublicFilter`, `PublicFilterOp`, `PublicFilterValue`, `PublicSort` and `PublicBySlugOptions`. `PublicListQuery` has the three new optional fields.
+
 ## barako 0.3.0
 
 The CLI, `@baryodev/barako`. The JSON output of `up` and of the withheld error is now stable on every path, and a test pins the shape of every command.
