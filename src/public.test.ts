@@ -1,0 +1,402 @@
+import { describe, expect, it } from "vitest";
+import { createClient, BarakoError, type PublicFilter, type PublicListQuery } from "./index";
+
+const BASE = "https://cms.test/barakocms-api";
+const TOKEN = "pv.tok en&x=1é/+";
+const ENCODED_TOKEN = encodeURIComponent(TOKEN);
+
+type Reply = { status?: number; body?: unknown; text?: string; throws?: (url: string) => Error };
+
+/** A fetch double that records each call and replays the replies in order. No network, no timers. */
+function fake(replies: Reply[] = [{ body: { items: [], page: 1 } }]) {
+  const calls: Array<{ url: string; init: RequestInit & { cache?: string } }> = [];
+  let i = 0;
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const r = replies[Math.min(i, replies.length - 1)]!;
+    i++;
+    if (r.throws) throw r.throws(url);
+    const payload = r.text ?? (r.body !== undefined ? JSON.stringify(r.body) : "");
+    return new Response(payload === "" ? null : payload, { status: r.status ?? 200 });
+  }) as unknown as typeof fetch;
+  return Object.assign(fn, { calls });
+}
+
+function setup(replies?: Reply[], tenant?: string) {
+  const fetchImpl = fake(replies);
+  const cms = createClient({ baseUrl: BASE, tenant, fetch: fetchImpl });
+  return { cms, calls: fetchImpl.calls, url: () => fetchImpl.calls[0]!.url };
+}
+
+/** The parameters a URL carries, decoded, in the order sent. */
+function params(url: string): Array<[string, string]> {
+  return [...new URL(url).searchParams.entries()];
+}
+
+const LIST = `${BASE}/api/public/post`;
+const eq = (field: string, value: string): PublicFilter => ({ field, op: "eq", value });
+
+describe("public.list and bySlug, a call with no new option", () => {
+  it("sends the same URL as before for every shape that compiled", async () => {
+    const cases: Array<[PublicListQuery | undefined, string]> = [
+      [undefined, LIST],
+      [{}, LIST],
+      [{ page: 2 }, `${LIST}?page=2`],
+      [{ pageSize: 5 }, `${LIST}?pageSize=5`],
+      [{ page: 1, pageSize: 10 }, `${LIST}?page=1&pageSize=10`],
+    ];
+    for (const [query, expected] of cases) {
+      const { cms, url } = setup();
+      await cms.public.list("post", query);
+      expect(url()).toBe(expected);
+    }
+  });
+
+  it("sends bySlug with no query and no cache setting, with or without a call option", async () => {
+    for (const opts of [undefined, {}, { timeoutMs: 1000 }, { preview: "" }]) {
+      const { cms, calls } = setup([{ body: { id: "1", contentType: "post", data: {} } }]);
+      await cms.public.bySlug("post", "hello", opts);
+      expect(calls[0]!.url).toBe(`${LIST}/hello`);
+      expect("cache" in calls[0]!.init).toBe(false);
+    }
+  });
+
+  it("sends the tenant header and no Authorization with the new options", async () => {
+    const { cms, calls } = setup(undefined, "acme");
+    await cms.public.list("post", { include: ["Author"], sort: "-Title" });
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    expect(headers["X-Tenant"]).toBe("acme");
+    expect(headers["Authorization"]).toBeUndefined();
+  });
+});
+
+describe("include", () => {
+  it("is one include parameter, names joined by a comma, and nothing else", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { include: ["Author", "Category"] });
+    expect(url()).toBe(`${LIST}?include=Author%2CCategory`);
+  });
+
+  it("adds nothing for an empty array", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { page: 1, include: [] });
+    expect(url()).toBe(`${LIST}?page=1`);
+  });
+
+  it("refuses a name with a comma, or a blank one, before any request", async () => {
+    for (const bad of ["a,b", "", "  "]) {
+      const { cms, calls } = setup();
+      await expect(cms.public.list("post", { include: [bad] })).rejects.toBeInstanceOf(TypeError);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("filter", () => {
+  it("is one filter[field][op] parameter per filter", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: [eq("Author", "a1")] });
+    expect(url()).toBe(`${LIST}?filter%5BAuthor%5D%5Beq%5D=a1`);
+  });
+
+  it("sends a number and a boolean as text", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", {
+      filter: [
+        { field: "Rating", op: "gte", value: 4.5 },
+        { field: "Featured", op: "eq", value: false },
+      ],
+    });
+    expect(params(url())).toEqual([
+      ["filter[Rating][gte]", "4.5"],
+      ["filter[Featured][eq]", "false"],
+    ]);
+  });
+
+  it("adds nothing for an empty array", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: [] });
+    expect(url()).toBe(LIST);
+  });
+
+  it("keeps the order of several filters, a repeated field and a repeated operator included", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", {
+      filter: [eq("Tag", "b"), eq("Author", "z"), eq("Tag", "a"), { field: "Title", op: "contains", value: "x" }],
+    });
+    expect(params(url())).toEqual([
+      ["filter[Tag][eq]", "b"],
+      ["filter[Author][eq]", "z"],
+      ["filter[Tag][eq]", "a"],
+      ["filter[Title][contains]", "x"],
+    ]);
+  });
+
+  it("sends a near filter as lat,lng,radiusKm", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("store", {
+      filter: [{ field: "Location", op: "near", value: { lat: 6.5031, lng: 124.8469, radiusKm: 60 } }],
+      sort: "distance",
+    });
+    expect(url()).toBe(`${BASE}/api/public/store?filter%5BLocation%5D%5Bnear%5D=6.5031%2C124.8469%2C60&sort=distance`);
+  });
+
+  it("refuses a value that is not text, a boolean or a finite number, before any request", async () => {
+    const bad = [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, { a: 1 }];
+    for (const value of bad) {
+      const { cms, calls } = setup();
+      const filter = [{ field: "A", op: "eq", value }] as unknown as PublicFilter[];
+      await expect(cms.public.list("post", { filter })).rejects.toBeInstanceOf(TypeError);
+      expect(calls).toHaveLength(0);
+    }
+    const { cms, calls } = setup();
+    const near = [{ field: "L", op: "near", value: { lat: 1, lng: Number.NaN, radiusKm: 1 } }] as PublicFilter[];
+    await expect(cms.public.list("post", { filter: near })).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("sort", () => {
+  it("sends the server's own form as given", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { sort: "-publishedAt" });
+    expect(url()).toBe(`${LIST}?sort=-publishedAt`);
+  });
+
+  it("sends an object as field, or -field for desc", async () => {
+    const a = setup();
+    await a.cms.public.list("post", { sort: { field: "Title" } });
+    expect(a.url()).toBe(`${LIST}?sort=Title`);
+    const b = setup();
+    await b.cms.public.list("post", { sort: { field: "Title", direction: "asc" } });
+    expect(b.url()).toBe(`${LIST}?sort=Title`);
+    const c = setup();
+    await c.cms.public.list("post", { sort: { field: "Title", direction: "desc" } });
+    expect(c.url()).toBe(`${LIST}?sort=-Title`);
+  });
+
+  it("adds nothing for an empty string", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { sort: "" });
+    expect(url()).toBe(LIST);
+  });
+
+  it("refuses an object with no field name, before any request", async () => {
+    const { cms, calls } = setup();
+    const sort = {} as unknown as PublicListQuery["sort"];
+    await expect(cms.public.list("post", { sort })).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("all list options together", () => {
+  it("sends page, pageSize, include, the filters in order, then sort", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", {
+      sort: { field: "publishedAt", direction: "desc" },
+      filter: [eq("Author", "a1"), { field: "Rating", op: "gte", value: 4 }],
+      include: ["Author", "Category"],
+      pageSize: 10,
+      page: 2,
+    });
+    expect(url()).toBe(
+      `${LIST}?page=2&pageSize=10&include=Author%2CCategory` +
+        `&filter%5BAuthor%5D%5Beq%5D=a1&filter%5BRating%5D%5Bgte%5D=4&sort=-publishedAt`,
+    );
+  });
+});
+
+describe("encoding", () => {
+  const values = [
+    "a&b=c",
+    "x,y",
+    "two words",
+    "naïve café 日本語 😀",
+    "[a][b]",
+    "50%",
+    "+plus",
+    "#frag?q",
+    "a;b/c\\d",
+    "x&filter[Evil][eq]=1",
+  ];
+
+  it("delivers each filter value as that value, and adds no other parameter", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: values.map((v, i) => eq(`F${i}`, v)) });
+    expect(params(url())).toEqual(values.map((v, i) => [`filter[F${i}][eq]`, v]));
+    expect(new URL(url()).hash).toBe("");
+  });
+
+  it("keeps a hostile field name inside one key", async () => {
+    const field = "x][eq]=1&filter[y";
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: [eq(field, "v")], include: ["A"], sort: "-A b&c" });
+    expect(params(url())).toEqual([
+      ["include", "A"],
+      [`filter[${field}][eq]`, "v"],
+      ["sort", "-A b&c"],
+    ]);
+  });
+
+  it("delivers a preview token as that token", async () => {
+    const { cms, url } = setup([{ body: { id: "1", contentType: "post", data: {} } }]);
+    await cms.public.bySlug("post", "hello", { preview: TOKEN });
+    expect(params(url())).toEqual([["preview", TOKEN]]);
+    expect(url()).toBe(`${LIST}/hello?preview=${ENCODED_TOKEN}`);
+  });
+});
+
+describe("preview", () => {
+  const post = { id: "1", contentType: "post", slug: "hello", data: { Title: "Draft" } };
+
+  it("is the preview query parameter alone, with no header for it", async () => {
+    const { cms, calls } = setup([{ body: post }], "acme");
+    await expect(cms.public.bySlug("post", "hello", { preview: "abc123" })).resolves.toMatchObject({ id: "1" });
+    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=abc123`);
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    expect(Object.keys(headers).sort()).toEqual(["X-Tenant"]);
+  });
+
+  it("asks fetch not to cache, and does not answer a second call from the first", async () => {
+    const { cms, calls } = setup([{ body: post }]);
+    await cms.public.bySlug("post", "hello", { preview: "abc123" });
+    await cms.public.bySlug("post", "hello", { preview: "abc123" });
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.init.cache)).toEqual(["no-store", "no-store"]);
+  });
+
+  it("is null for a 404, as bySlug is without a token", async () => {
+    const { cms } = setup([{ status: 404, text: "not found" }]);
+    await expect(cms.public.bySlug("post", "hello", { preview: "abc123" })).resolves.toBeNull();
+  });
+
+  it("refuses a token that is not text, before any request", async () => {
+    const { cms, calls } = setup();
+    const opts = { preview: 5 } as unknown as { preview: string };
+    await expect(cms.public.bySlug("post", "hello", opts)).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  /** Everything an error can show a log or a page. */
+  function everything(e: unknown): string {
+    const err = e as BarakoError;
+    return [err.message, String(err.stack), JSON.stringify(err.body), JSON.stringify(err), String(err), Object.keys(err).join()].join("\n");
+  }
+  function leaks(text: string): boolean {
+    return text.includes(TOKEN) || text.includes(ENCODED_TOKEN);
+  }
+
+  it("is not in the error for a 401 whose body quotes the request", async () => {
+    const url = `${LIST}/hello?preview=${ENCODED_TOKEN}`;
+    const { cms } = setup([{ status: 401, body: { message: `No access to ${url}`, instance: url, details: [`token ${TOKEN}`] } }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e).toBeInstanceOf(BarakoError);
+    expect(e.status).toBe(401);
+    expect(e.isUnauthorized).toBe(true);
+    expect(everything(e)).toContain("No access to");
+    expect(leaks(everything(e))).toBe(false);
+  });
+
+  it("is not in the error for a 500 whose body is a page that quotes the request", async () => {
+    const { cms } = setup([{ status: 500, text: `<h1>Error at ?preview=${ENCODED_TOKEN} and ${TOKEN}</h1>` }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e.status).toBe(500);
+    expect(e.body).toContain("<h1>Error at");
+    expect(leaks(everything(e))).toBe(false);
+  });
+
+  it("is not in the error for a network failure whose reason quotes the URL", async () => {
+    const { cms } = setup([{ throws: (url) => new TypeError(`fetch failed for ${url}`) }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e).toBeInstanceOf(BarakoError);
+    expect(e.code).toBe("network");
+    expect(e.message).toContain("fetch failed for");
+    expect(leaks(everything(e))).toBe(false);
+  });
+
+  it("keeps what the error said when no token was sent", async () => {
+    const { cms } = setup([{ status: 500, body: { message: `seen ${TOKEN}` } }]);
+    const e = await cms.public.bySlug("post", "hello").catch((x) => x);
+    expect(e.message).toBe(`seen ${TOKEN}`);
+  });
+
+  it("keeps the status, code and other fields of the error it redacts", async () => {
+    const { cms } = setup([{ status: 403, body: { message: "no" } }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e).toMatchObject({ name: "BarakoError", status: 403, message: "no", body: { message: "no" } });
+    expect(e.isForbidden).toBe(true);
+  });
+
+  it("does not redact the errors of list", async () => {
+    const { cms } = setup([{ status: 500, body: { message: `seen ${TOKEN}` } }]);
+    const e = await cms.public.list("post", { include: ["A"] }).catch((x) => x);
+    expect(e.message).toBe(`seen ${TOKEN}`);
+  });
+});
+
+describe("preview over plain http", () => {
+  const post = { id: "1", contentType: "post", slug: "hello", data: {} };
+  const refusal = /allowInsecureHttp/;
+  const on = (baseUrl: string, allowInsecureHttp?: boolean) => {
+    const fetchImpl = fake([{ body: post }]);
+    return { cms: createClient({ baseUrl, fetch: fetchImpl, allowInsecureHttp }), calls: fetchImpl.calls };
+  };
+
+  it("refuses a token to a remote host before any request, and the error has no token", async () => {
+    const { cms, calls } = on("http://cms.example.com/api");
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e.message).toMatch(refusal);
+    expect(`${e.message}\n${e.stack}`.includes(TOKEN)).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("sends the same call over https", async () => {
+    const { cms, calls } = on("https://cms.example.com/api");
+    await cms.public.bySlug("post", "hello", { preview: TOKEN });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("sends it to loopback over http, and to a remote host when allowInsecureHttp is set", async () => {
+    for (const [base, allow] of [
+      ["http://localhost:5000/api", undefined],
+      ["http://127.0.0.1:5000/api", undefined],
+      ["http://cms.example.com/api", true],
+    ] as const) {
+      const { cms, calls } = on(base, allow);
+      await cms.public.bySlug("post", "hello", { preview: TOKEN });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("still reads without a token over plain http to a remote host", async () => {
+    const { cms, calls } = on("http://cms.example.com/api");
+    await cms.public.bySlug("post", "hello");
+    await cms.public.bySlug("post", "hello", { preview: "" });
+    await cms.public.list("post", { include: ["A"], filter: [eq("A", "b")], sort: "-A" });
+    expect(calls).toHaveLength(3);
+  });
+});
+
+describe("types", () => {
+  it("rejects a typo in an operator, a direction or an option at compile time", () => {
+    // Checked by `npm run typecheck`, which covers this file. Nothing here runs.
+    const compileOnly = () => {
+      const cms = createClient({ baseUrl: BASE });
+      // @ts-expect-error not an operator
+      void cms.public.list("post", { filter: [{ field: "A", op: "equals", value: "x" }] });
+      // @ts-expect-error not a direction
+      void cms.public.list("post", { sort: { field: "A", direction: "descending" } });
+      // @ts-expect-error a near filter takes a point, not text
+      void cms.public.list("post", { filter: [{ field: "A", op: "near", value: "1,2,3" }] });
+      // @ts-expect-error include is a list of names
+      void cms.public.list("post", { include: "Author" });
+      // @ts-expect-error the server takes one sort
+      void cms.public.list("post", { sort: ["A", "B"] });
+      // @ts-expect-error the token is text
+      void cms.public.bySlug("post", "x", { preview: 1 });
+      // @ts-expect-error no such option
+      void cms.public.bySlug("post", "x", { previewToken: "t" });
+    };
+    expect(typeof compileOnly).toBe("function");
+  });
+});
