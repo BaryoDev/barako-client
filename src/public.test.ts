@@ -1,10 +1,13 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { createClient, BarakoError, type PublicFilter, type PublicListQuery } from "./index";
-import { MIN_SECRET_LENGTH, redactError, redactText } from "./http";
+import { redactError, redactText } from "./http";
+import { MIN_PREVIEW_TOKEN_LENGTH } from "./resources/public";
 
 const BASE = "https://cms.test/barakocms-api";
-const TOKEN = "pv.tok en&x=1é/+ Zk9-tail";
+// A share key as POST /api/preview issues it: 32 random bytes, base64url, 43 characters.
+const KEY = "kQ3v9Xr2LmN8pT5zWc1YbHd7JfA4sUe0GxVn6RiMoBq"; // allow-secret, a test fixture
+const TOKEN = "pv.tok en&x=1é/+ Zk9-tail-0123456789";
 const ENCODED_TOKEN = encodeURIComponent(TOKEN);
 
 type Reply = { status?: number; body?: unknown; text?: string; throws?: (url: string) => Error };
@@ -282,16 +285,16 @@ describe("preview", () => {
 
   it("is the preview query parameter alone, with no header for it", async () => {
     const { cms, calls } = setup([{ body: post }], "acme");
-    await expect(cms.public.bySlug("post", "hello", { preview: "abc123" })).resolves.toMatchObject({ id: "1" });
-    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=abc123`);
+    await expect(cms.public.bySlug("post", "hello", { preview: KEY })).resolves.toMatchObject({ id: "1" });
+    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=${KEY}`);
     const headers = calls[0]!.init.headers as Record<string, string>;
     expect(Object.keys(headers).sort()).toEqual(["X-Tenant"]);
   });
 
   it("asks fetch not to cache, and does not answer a second call from the first", async () => {
     const { cms, calls } = setup([{ body: post }]);
-    await cms.public.bySlug("post", "hello", { preview: "abc123" });
-    await cms.public.bySlug("post", "hello", { preview: "abc123" });
+    await cms.public.bySlug("post", "hello", { preview: KEY });
+    await cms.public.bySlug("post", "hello", { preview: KEY });
     expect(calls).toHaveLength(2);
     expect(calls.map((c) => c.init.cache)).toEqual(["no-store", "no-store"]);
   });
@@ -304,14 +307,46 @@ describe("preview", () => {
       expect("cache" in calls[0]!.init).toBe(false);
     }
     const { cms, calls } = setup([{ body: post }]);
-    await cms.public.bySlug("post", "hello", { preview: " abc " });
-    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=%20abc%20`);
+    await cms.public.bySlug("post", "hello", { preview: ` ${KEY} ` });
+    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=%20${KEY}%20`);
     expect(calls[0]!.init.cache).toBe("no-store");
+  });
+
+  const AT_MIN = "abcdefghijklmnopqrstuvwxyz0123456789".slice(0, MIN_PREVIEW_TOKEN_LENGTH);
+
+  it("is refused before any request when it is one character under the minimum, and the error does not hold it", async () => {
+    const short = AT_MIN.slice(0, -1);
+    expect(short).toHaveLength(MIN_PREVIEW_TOKEN_LENGTH - 1);
+    const { cms, calls } = setup([{ body: post }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: short }).catch((x) => x);
+    expect(e).toBeInstanceOf(TypeError);
+    expect(e.message).toContain("too short");
+    expect(`${e.message}\n${e.stack}`.includes(short)).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("is sent when it is exactly the minimum, and is redacted in a 401, a 500 and a network error", async () => {
+    expect(AT_MIN).toHaveLength(MIN_PREVIEW_TOKEN_LENGTH);
+    const url = `${LIST}/hello?preview=${AT_MIN}`;
+    const replies: Reply[] = [
+      { status: 401, body: { message: `No access to ${url}`, details: [AT_MIN] } },
+      { status: 500, text: `<h1>Error at ${url}</h1>` },
+      { throws: (u) => new TypeError(`fetch failed for ${u}`) },
+    ];
+    for (const reply of replies) {
+      const { cms, calls } = setup([reply]);
+      const e = await cms.public.bySlug("post", "hello", { preview: AT_MIN }).catch((x) => x);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe(url);
+      expect(e).toBeInstanceOf(BarakoError);
+      expect(everything(e)).toContain("***");
+      expect(inspect(e, { showHidden: true, depth: 10 }).includes(AT_MIN)).toBe(false);
+    }
   });
 
   it("is null for a 404, as bySlug is without a token", async () => {
     const { cms } = setup([{ status: 404, text: "not found" }]);
-    await expect(cms.public.bySlug("post", "hello", { preview: "abc123" })).resolves.toBeNull();
+    await expect(cms.public.bySlug("post", "hello", { preview: KEY })).resolves.toBeNull();
   });
 
   it("refuses a token that is not text, before any request", async () => {
@@ -461,8 +496,7 @@ describe("preview over plain http", () => {
 });
 
 describe("a secret in a text that is cut", () => {
-  // 32 random bytes, base64url: what POST /api/preview issues.
-  const SHARE = "kQ3v9Xr2LmN8pT5zWc1YbHd7JfA4sUe0GxVn6RiMoBq";
+  const SHARE = KEY;
   const SECRETS = [SHARE, TOKEN];
   // Where the quoted URL ends in the text. The text is cut near 500 characters, so these put the cut
   // before, inside and after the secret, and the end of the secret on the cut itself.
@@ -484,7 +518,7 @@ describe("a secret in a text that is cut", () => {
 
   it("uses a 43 character key and a token over the minimum length", () => {
     expect(SHARE).toHaveLength(43);
-    expect(TOKEN.length).toBeGreaterThanOrEqual(MIN_SECRET_LENGTH);
+    expect(TOKEN.length).toBeGreaterThanOrEqual(MIN_PREVIEW_TOKEN_LENGTH);
   });
 
   it("is not left in part in the body of a non JSON error that quotes the request", async () => {
@@ -524,17 +558,25 @@ describe("a secret in a text that is cut", () => {
     }
   });
 
-  it("is not redacted when the string is shorter than the minimum, and is when it is not", () => {
-    const short = "a".repeat(MIN_SECRET_LENGTH - 1);
-    const long = "a".repeat(MIN_SECRET_LENGTH);
-    expect(redactText(`Bad ${short} path`, [short])).toBe(`Bad ${short} path`);
-    expect(redactText("Bad request path", ["a", ""])).toBe("Bad request path");
-    expect(redactText(`Bad ${long} path`, [long])).toBe("Bad *** path");
+  it("redacts every non empty secret whatever its length, and skips an empty one", () => {
+    expect(redactText("Bad abc path", ["abc", ""])).toBe("Bad *** path");
+    expect(redactText("Bad abc path", [""])).toBe("Bad abc path");
+    expect(redactText("Bad abc path", undefined)).toBe("Bad abc path");
   });
 
   it("is replaced in its raw and percent-encoded forms, every time it occurs", () => {
     const secret = "pv.a b&c=d/e+f é longer";
     expect(redactText(`${secret} and ${encodeURIComponent(secret)} and ${secret}`, [secret])).toBe("*** and *** and ***");
+  });
+
+  it("is removed from a JSON body that writes it with escapes", async () => {
+    // Not a token the server makes, but a body may write any character with an escape.
+    const odd = `tok"en\\with\nescapes-0123456789-abcdef`;
+    const { cms } = setup([{ status: 400, text: JSON.stringify({ message: `seen ${odd}`, details: [odd] }) }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: odd }).catch((x) => x);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe("seen ***");
+    expect(e.body).toEqual({ message: "seen ***", details: ["***"] });
   });
 
   it("leaves every other field of the error as it was", () => {
