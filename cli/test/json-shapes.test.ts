@@ -6,8 +6,7 @@
 // CLI adds or guarantees (the envelope, nothing dropped, nothing added) and the rest is the server's
 // contract. Plan, apply and export keep their success pins in src/commands/config.test.ts.
 //
-// A path whose output is not stable can be listed under `gaps` in the table, with a skipped test that says
-// what the contract would be. There are none now.
+// There are no known gaps: every path of every command is pinned.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,8 +36,6 @@ type Pins = Ref[] | { reason: string };
 interface Entry {
   success: Pins;
   failure: Pins;
-  /** A path whose output is not stable or not in the envelope. Each names its skipped test. */
-  gaps?: Ref[];
 }
 
 const P = {
@@ -76,6 +73,7 @@ const P = {
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
   withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
   upQuiet: "up: progress lines go to a terminal in either format, and to a pipe only with -o text",
+  upBootstrapFailure: "up: a failure in the bootstrap leaves the one error line on a pipe, and ends a terminal's stderr with it",
   upFormat: "up: a run with no format set means JSON, so a pipe gets no progress line",
   upNotice: "up: notice sits right after bootstrapped, whether it came from the start, a running stack or the bootstrap",
 };
@@ -134,7 +132,7 @@ const SHAPES: Record<string, Entry> = {
   },
   up: {
     success: [mine(P.upSuccess), mine(P.upNotice), mine(P.upFormat)],
-    failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet)],
+    failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet), mine(P.upBootstrapFailure)],
   },
   status: { success: [mine(P.upStatus)], failure: [mine(P.usage), mine(P.stackFailures)] },
   down: { success: [mine(P.down)], failure: [mine(P.usage), mine(P.stackFailures)] },
@@ -787,6 +785,7 @@ describe("stack commands", () => {
   let psAll: string;
   let counter: number;
   let clock: number;
+  let apiOverride: ((req: { url: string; method: string }) => HttpReply) | undefined;
   let originals: Map<number, Command>;
 
   const api = (req: { url: string; method: string }): HttpReply => {
@@ -831,7 +830,7 @@ describe("stack commands", () => {
       },
       home: () => home,
       async http(req) {
-        return api(req);
+        return (apiOverride ?? api)(req);
       },
       async sleep(ms) {
         clock += ms;
@@ -857,6 +856,7 @@ describe("stack commands", () => {
     psAll = "";
     counter = 0;
     clock = 0;
+    apiOverride = undefined;
     // The registered commands use the real docker. Swap in the same commands on the fake, and put the
     // originals back after, so the registry the walking test reads is unchanged.
     originals = new Map();
@@ -1045,6 +1045,22 @@ describe("stack commands", () => {
     }
   });
 
+  // The progress calls inside the bootstrap ("Waiting for the API.", "Signing in.") follow the same rule.
+  pin(P.upBootstrapFailure, async () => {
+    apiOverride = () => ({ status: 503, body: "" });
+    const piped = await stack(["up"], { stdin: noInput(), stderrIsTTY: false });
+    const e = bad(piped, { exit: 6, code: "network", status: null, details: "null" });
+    expect(e.message).toContain("90 seconds");
+
+    const terminal = await stack(["up"], { stdin: noInput(), stderrIsTTY: true });
+    expect(terminal.code).toBe(6);
+    const lines = terminal.err.trim().split("\n");
+    expect(lines).toContain("Waiting for the API.");
+    const last = JSON.parse(lines.at(-1)!);
+    expect(Object.keys(last)).toEqual(["ok", "error"]);
+    expect(last.error.code).toBe("network");
+  });
+
   // A run with no format set is JSON, as in main.ts, so a pipe gets nothing and a terminal gets the lines.
   pin(P.upFormat, async () => {
     const up = makeStackCommands(fakeDeps()).find((c) => c.name === "up")!;
@@ -1091,6 +1107,20 @@ describe("stack commands", () => {
     expect(shape(fromBootstrap)).toEqual(withNotice);
     expect(fromBootstrap.alreadyRunning).toBe(false);
     expect(fromBootstrap.notice).toContain("earlier barako up");
+
+    // Both at once: the notice from the start comes first, then the one from the bootstrap, joined with one
+    // space. Neither is dropped, and the key is still in the one place.
+    home = mkdtempSync(join(tmpdir(), "barako-shapes-"));
+    homes.push(home);
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "api-key"), "old-key");
+    const both = ok(await stack(["up", "--latest"]));
+    expect(shape(both)).toEqual(withNotice);
+    const first = both.notice.indexOf("Using the newest published images");
+    const second = both.notice.indexOf("An API key from an earlier barako up");
+    expect(first).toBe(0);
+    expect(second).toBeGreaterThan(first);
+    expect(both.notice.slice(first, second).endsWith(". ")).toBe(true);
   });
 });
 
@@ -1122,7 +1152,7 @@ describe("the shape table", () => {
     // Every named test must exist.
     const lost: string[] = [];
     for (const [name, entry] of Object.entries(SHAPES)) {
-      for (const ref of [...refsOf(entry.success), ...refsOf(entry.failure), ...(entry.gaps ?? [])]) {
+      for (const ref of [...refsOf(entry.success), ...refsOf(entry.failure)]) {
         if (!exists(ref)) lost.push(`${name}: ${ref.file} has no test named "${ref.test}"`);
       }
       for (const pins of [entry.success, entry.failure]) {

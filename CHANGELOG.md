@@ -6,7 +6,7 @@
 
 - `barako up` prints no progress line when stderr is not a terminal and the format is JSON (the default). Before, it always wrote `Starting the stack...`, `Waiting for the API.` and `Signing in.` to stderr, so a failed `up` left a captured stderr with those lines before the error line. Now a captured stderr is empty on success and holds the one error line on failure, and stdout holds the one result line. On a terminal nothing changes: the progress lines come first, in either format, and the error line is the last line of stderr. With `-o text` they are printed whatever stderr is. A script that read the progress lines from a captured stderr in JSON mode must use `-o text`.
 
-- `barako`: the error printed when output is withheld because it held the API key now has the same keys as every other error, in the same order: `code`, `status`, `message`, `details`. `status` is `null` (it was `0`) and `details` is `null` (it was missing). The exit code (6), the stream (stderr) and the message are unchanged, and the withheld value is still not printed anywhere.
+- `barako`: with the default `-o json`, the error printed when output is withheld because it held the API key now has the same keys as every other error, in the same order: `code`, `status`, `message`, `details`. `status` is `null` (it was `0`) and `details` is `null` (it was missing). The exit code (6), the stream (stderr) and the message are unchanged, and the withheld value is still not printed anywhere. With `-o text` nothing changes: the redacted result is printed on stderr with exit 6, and there is no withheld line.
 
 ## barako 0.2.0
 
