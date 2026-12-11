@@ -87,7 +87,7 @@ export function resolveTimeout(perCall: number | undefined, fallback: number): n
 export async function fetchText(
   fetchImpl: typeof fetch,
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string; redirect?: "error" },
+  init: { method: string; headers: Record<string, string>; body?: string; redirect?: "error"; cache?: "no-store" },
   limits: { signals: Array<AbortSignal | undefined>; timeoutMs: number; read?: boolean },
 ): Promise<TextResponse> {
   const writes = !(limits.read ?? isRead(init.method));
@@ -201,6 +201,31 @@ export function toError(res: TextResponse): BarakoError {
   }
   const stepUp = res.headers.get("X-Step-Up-Required")?.trim().toLowerCase() === "true";
   return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
+}
+
+/**
+ * The same error with every one of `secrets` replaced by `***` in its message and in each string of
+ * its body, as given and as percent-encoded. Anything that is not a BarakoError comes back as it
+ * was. A secret that travels in the URL can come back in the text of a network error or in a body
+ * that quotes the request.
+ */
+export function redactError(e: unknown, secrets: readonly string[]): unknown {
+  if (!(e instanceof BarakoError)) return e;
+  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))];
+  const text = (t: string) => forms.reduce((acc, f) => acc.split(f).join("***"), t);
+  const deep = (v: unknown): unknown =>
+    typeof v === "string"
+      ? text(v)
+      : Array.isArray(v)
+        ? v.map(deep)
+        : v !== null && typeof v === "object"
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]))
+          : v;
+  return new BarakoError(e.status, text(e.message), deep(e.body), {
+    ...(e.code ? { code: e.code } : {}),
+    outcomeUnknown: e.outcomeUnknown,
+    stepUpRequired: e.stepUpRequired,
+  });
 }
 
 /**
