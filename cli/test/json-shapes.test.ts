@@ -74,7 +74,7 @@ const P = {
   http: "every command that calls the server answers each refusal and a network failure in the error envelope",
   codes: "the error envelope has the same keys and value types for every error code",
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
-  gapWithheld: "known gap: the withheld output has the same keys as every other error",
+  withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
   gapUpStderr: "known gap: a failed up prints progress lines before the error, so stderr is not one JSON line",
   gapUpNotice: "known gap: up puts notice at a different place depending on where the notice came from",
 };
@@ -335,13 +335,43 @@ describe("the error envelope", () => {
     expect(empty.text).toBe('{"ok":true,"result":null}\n');
   });
 
-  // output.ts answers with a fixed line when the result held the API key. The line has no `details` and
-  // its status is 0, where every other error has `details` and a status that is null or an HTTP status.
-  pinSkipped(P.gapWithheld, () => {
-    const r = render({ ok: true, result: { toJSON: () => "leak SECRETKEY" } }, "SECRETKEY");
-    const body = JSON.parse(r.text);
-    expect(Object.keys(body.error)).toEqual(["code", "status", "message", "details"]);
-    expect(body.error.status).toBeNull();
+  // output.ts answers with a fixed line when the result held a form of the API key after the scrub. It has
+  // the keys of every other error, `status` is null as for any error that is not an HTTP answer, and
+  // `details` is null, so the withheld value is nowhere in it.
+  pin(P.withheld, async () => {
+    const secret = 'a b/"c';
+    const forms = [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)];
+    const direct = render({ ok: true, result: { toJSON: () => `leak ${forms.join(" ")}` } }, secret);
+    expect(direct.stream).toBe("stderr");
+    expect(direct.exit).toBe(6);
+    expect(direct.text.trim().split("\n")).toHaveLength(1);
+    const body = JSON.parse(direct.text);
+    expect(Object.keys(body)).toEqual(["ok", "error"]);
+    expect(shape(body.error)).toEqual([
+      ["code", "string"],
+      ["status", "null"],
+      ["message", "string"],
+      ["details", "null"],
+    ]);
+    expect(body.error.code).toBe("server");
+    expect(body.error.message).toBe("output withheld: it contained the API key");
+    for (const f of forms) expect(direct.text).not.toContain(f);
+    expect(direct.text).not.toContain("leak");
+
+    // Through the whole CLI, with a command whose result leaks the key after the scrub.
+    const key = ENV.BARAKO_API_KEY;
+    const leaky: Command = { name: "leaky", summary: "", args: [], run: async () => ({ toJSON: () => `leak ${key}` }) };
+    commands.push(leaky);
+    try {
+      const r = await cli(["leaky"]);
+      const e = bad(r, { exit: 6, code: "server", status: null, details: "null" });
+      expect(e.message).toBe("output withheld: it contained the API key");
+      expect(r.out).toBe("");
+      expect(r.out + r.err).not.toContain(key);
+      expect(r.out + r.err).not.toContain("leak");
+    } finally {
+      commands.splice(commands.indexOf(leaky), 1);
+    }
   });
 
   pin(P.usage, async () => {

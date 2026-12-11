@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `barako`: the error printed when output is withheld because it held the API key now has the same keys as every other error, in the same order: `code`, `status`, `message`, `details`. `status` is `null` (it was `0`) and `details` is `null` (it was missing). The exit code (6), the stream (stderr) and the message are unchanged, and the withheld value is still not printed anywhere.
+
 ## barako 0.2.0
 
 The CLI, `@baryodev/barako`. It accepts client 0.5.0 up to 0.8.x; the config commands need client 0.8.0.

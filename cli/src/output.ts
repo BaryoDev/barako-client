@@ -181,7 +181,9 @@ function scrub(value: unknown, secrets: string[], seen: WeakSet<object>): unknow
 const WITHHELD =
   JSON.stringify({
     ok: false,
-    error: { code: "server", status: 0, message: "output withheld: it contained the API key" },
+    // The keys and their order are those of every other error. It is not an HTTP answer, so `status` is
+    // null, and there is nothing to show in `details`: the withheld value must not appear anywhere.
+    error: { code: "server", status: null, message: "output withheld: it contained the API key", details: null },
   }) + "\n";
 
 export function render(outcome: Outcome, secrets: Secrets): Rendered {
