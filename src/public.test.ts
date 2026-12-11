@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { createClient, BarakoError, type PublicFilter, type PublicListQuery } from "./index";
 
@@ -321,6 +322,42 @@ describe("preview", () => {
     expect(e.code).toBe("network");
     expect(e.message).toContain("fetch failed for");
     expect(leaks(everything(e))).toBe(false);
+  });
+
+  it("is nowhere in the error for a network failure that holds the URL in its message, cause and properties", async () => {
+    const { cms } = setup([
+      {
+        throws: (url) =>
+          Object.assign(new TypeError(`fetch failed: GET ${url}`), { cause: new Error(`connect ECONNREFUSED ${url}`), url }),
+      },
+    ]);
+    const e = await cms.public.bySlug("post", "hello", { preview: TOKEN }).catch((x) => x);
+    expect(e).toBeInstanceOf(BarakoError);
+    expect(e.code).toBe("network");
+    // Every own property, the stack and any cause, however deep.
+    const whole = inspect(e, { showHidden: true, depth: 10 });
+    expect(whole).toContain("fetch failed");
+    expect(leaks(whole)).toBe(false);
+    expect(leaks(everything(e))).toBe(false);
+    expect(Object.getOwnPropertyNames(e)).not.toContain("url");
+  });
+
+  it("is nowhere in the error for a call aborted while the request is out", async () => {
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => (started = resolve));
+    const never = (async () => {
+      started();
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+    const controller = new AbortController();
+    const cms = createClient({ baseUrl: BASE, fetch: never });
+    const call = cms.public.bySlug("post", "hello", { preview: TOKEN, signal: controller.signal }).catch((x) => x);
+    await began;
+    controller.abort();
+    const e = await call;
+    expect(e).toBeInstanceOf(BarakoError);
+    expect(e.code).toBe("aborted");
+    expect(leaks(inspect(e, { showHidden: true, depth: 10 }))).toBe(false);
   });
 
   it("keeps what the error said when no token was sent", async () => {
