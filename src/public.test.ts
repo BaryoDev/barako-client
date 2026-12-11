@@ -352,7 +352,7 @@ describe("preview", () => {
   it("refuses a token that is not text, before any request", async () => {
     const { cms, calls } = setup();
     const opts = { preview: 5 } as unknown as { preview: string };
-    await expect(cms.public.bySlug("post", "hello", opts)).rejects.toBeInstanceOf(TypeError);
+    await expect(cms.public.bySlug("post", "hello", opts)).rejects.toThrow("preview must be a string");
     expect(calls).toHaveLength(0);
   });
 
