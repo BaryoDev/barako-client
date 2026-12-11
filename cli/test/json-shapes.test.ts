@@ -75,7 +75,7 @@ const P = {
   codes: "the error envelope has the same keys and value types for every error code",
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
   withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
-  gapUpStderr: "known gap: a failed up prints progress lines before the error, so stderr is not one JSON line",
+  upQuiet: "up: with JSON output no progress line is printed, and a failure leaves one error line on stderr",
   gapUpNotice: "known gap: up puts notice at a different place depending on where the notice came from",
 };
 
@@ -133,8 +133,8 @@ const SHAPES: Record<string, Entry> = {
   },
   up: {
     success: [mine(P.upSuccess)],
-    failure: [mine(P.usage), mine(P.upFailure)],
-    gaps: [mine(P.gapUpStderr), mine(P.gapUpNotice)],
+    failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet)],
+    gaps: [mine(P.gapUpNotice)],
   },
   status: { success: [mine(P.upStatus)], failure: [mine(P.usage), mine(P.stackFailures)] },
   down: { success: [mine(P.down)], failure: [mine(P.usage), mine(P.stackFailures)] },
@@ -897,10 +897,9 @@ describe("stack commands", () => {
   ];
 
   pin(P.upSuccess, async () => {
-    // Progress goes to stderr, so stdout is still one line.
+    // With a standard input, as the real CLI has, stdout is one line and stderr holds nothing.
     const first = await stack(["up"], { stdin: noInput() });
-    const res = ok(first, { quiet: false });
-    expect(first.err).toContain("Starting the stack");
+    const res = ok(first);
     expect(shape(res)).toEqual(UP_SHAPE);
     expect(shape(res.urls)).toEqual(URLS);
     expect(Object.keys(res.versions)).toEqual(["core", "press", "brew", "postgres", "caddy"]);
@@ -1010,12 +1009,22 @@ describe("stack commands", () => {
     expect(e.message).toContain("--yes");
   });
 
-  // On a failure after the first progress line, stderr holds the progress lines and then the error. A
-  // script that parses stderr as the error line fails on the first line.
-  pinSkipped(P.gapUpStderr, async () => {
+  // In JSON mode there is no progress line at all, so a failure after the first start step leaves stderr
+  // with the error line alone, and a success leaves it empty. Text mode still prints the progress lines.
+  pin(P.upQuiet, async () => {
     upReply = { code: 1, stderr: "boom" };
-    const r = await stack(["up"], { stdin: noInput() });
-    for (const line of r.err.trim().split("\n")) expect(() => JSON.parse(line), line).not.toThrow();
+    const failed = await stack(["up"], { stdin: noInput() });
+    const e = bad(failed, { exit: 6, code: "server", status: null, details: "null" });
+    expect(e.message).toContain("docker compose up failed");
+    // Text mode keeps the progress lines, before the error line.
+    const failedText = await stack(["up", "-o", "text"], { stdin: noInput() });
+    expect(failedText.code).toBe(6);
+    expect(failedText.err).toContain("Starting the stack");
+    expect(failedText.err).toContain("error (server)");
+    upReply = {};
+    const text = await stack(["up", "-o", "text"], { stdin: noInput() });
+    expect(text.code).toBe(0);
+    expect(text.err).toContain("Signing in.");
   });
 
   // The notice key sits second when the notice came from the start of up (--latest), and after

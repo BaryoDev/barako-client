@@ -300,6 +300,8 @@ Failure goes to stderr:
 
 With `-o text` the output is indented JSON on success and one `error (code): message` line on failure.
 
+With the default `-o json`, stdout holds the one result line and stderr holds nothing on success and the one error line on failure. No command prints a progress line in JSON mode. `barako up` prints its progress (`Starting the stack...`, `Waiting for the API.`, `Signing in.`) on stderr with `-o text` only. `barako mcp` is the exception: stdout is the MCP protocol, and its banner and one log line per tool call go to stderr (see MCP server). `reset` asks `Delete all local stack data?` on a terminal when you do not pass `--yes`, and that question goes to stderr.
+
 ## Exit codes
 
 | Code | Meaning |

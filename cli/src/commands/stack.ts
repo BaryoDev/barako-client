@@ -811,6 +811,11 @@ export function makeStackCommands(deps: StackDeps): Command[] {
     offline: true,
     async run(ctx: RunContext, args) {
       const dir = stackDir(deps);
+      // Progress lines go to stderr in text mode only. In JSON mode stderr holds nothing on success and the
+      // one error line on failure, and stdout holds the one result line.
+      const progress = (line: string) => {
+        if (ctx.format !== "json") ctx.stdio?.log(line);
+      };
       const wantPort = args.port === undefined ? undefined : parsePort(args.port);
       const wantLatest = args.latest === true;
       const kit = resolveKit(args.kit);
@@ -822,7 +827,7 @@ export function makeStackCommands(deps: StackDeps): Command[] {
       const envPath = join(dir, ".env");
       // After the stack is up: the tenant, the kit and the key. Skipped when an earlier up did them.
       const finish = async (state: State, base: Record<string, unknown>) => {
-        const log = (l: string) => ctx.stdio?.log(l);
+        const log = progress;
         const done = state.bootstrap;
         const keyPath = join(dir, KEY_FILE);
         const hadKey = existsSync(keyPath);
@@ -915,7 +920,7 @@ export function makeStackCommands(deps: StackDeps): Command[] {
       }
 
       writeStack(deps, dir, state);
-      ctx.stdio?.log("Starting the stack. The first run pulls images and can take several minutes.");
+      progress("Starting the stack. The first run pulls images and can take several minutes.");
       const r = await compose(deps, dir, state, [
         "up", "-d", "--wait", "--wait-timeout", "600",
         // An overridden image is usually a moving tag such as master, so it is pulled again every time.
