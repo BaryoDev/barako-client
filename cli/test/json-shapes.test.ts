@@ -75,7 +75,8 @@ const P = {
   codes: "the error envelope has the same keys and value types for every error code",
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
   withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
-  upQuiet: "up: with JSON output no progress line is printed, and a failure leaves one error line on stderr",
+  upQuiet: "up: progress lines go to a terminal in either format, and to a pipe only with -o text",
+  upFormat: "up: a run with no format set means JSON, so a pipe gets no progress line",
   upNotice: "up: notice sits right after bootstrapped, whether it came from the start, a running stack or the bootstrap",
 };
 
@@ -132,7 +133,7 @@ const SHAPES: Record<string, Entry> = {
     failure: [mine(P.usage), mine(P.mcpFailure)],
   },
   up: {
-    success: [mine(P.upSuccess), mine(P.upNotice)],
+    success: [mine(P.upSuccess), mine(P.upNotice), mine(P.upFormat)],
     failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet)],
   },
   status: { success: [mine(P.upStatus)], failure: [mine(P.usage), mine(P.stackFailures)] },
@@ -1004,22 +1005,62 @@ describe("stack commands", () => {
     expect(e.message).toContain("--yes");
   });
 
-  // In JSON mode there is no progress line at all, so a failure after the first start step leaves stderr
-  // with the error line alone, and a success leaves it empty. Text mode still prints the progress lines.
+  // Progress lines go to stderr when it is a terminal, whatever the format, and otherwise only with -o text.
+  // With stderr captured and JSON, stderr holds nothing on success and exactly the one error line on
+  // failure. On a terminal the progress comes first and the error line is the last line.
   pin(P.upQuiet, async () => {
-    upReply = { code: 1, stderr: "boom" };
-    const failed = await stack(["up"], { stdin: noInput() });
-    const e = bad(failed, { exit: 6, code: "server", status: null, details: "null" });
-    expect(e.message).toContain("docker compose up failed");
-    // Text mode keeps the progress lines, before the error line.
-    const failedText = await stack(["up", "-o", "text"], { stdin: noInput() });
-    expect(failedText.code).toBe(6);
-    expect(failedText.err).toContain("Starting the stack");
-    expect(failedText.err).toContain("error (server)");
-    upReply = {};
-    const text = await stack(["up", "-o", "text"], { stdin: noInput() });
-    expect(text.code).toBe(0);
-    expect(text.err).toContain("Signing in.");
+    const cases = [
+      { name: "terminal, json", argv: ["up"], tty: true, progress: true },
+      { name: "terminal, text", argv: ["up", "-o", "text"], tty: true, progress: true },
+      { name: "pipe, json", argv: ["up"], tty: false, progress: false },
+      { name: "pipe, text", argv: ["up", "-o", "text"], tty: false, progress: true },
+    ];
+    for (const c of cases) {
+      const lines = (r: Run) => r.err.trim().split("\n").filter(Boolean);
+
+      upReply = { code: 1, stderr: "boom" };
+      const failed = await stack(c.argv, { stdin: noInput(), stderrIsTTY: c.tty });
+      expect(failed.code, c.name).toBe(6);
+      expect(failed.out, c.name).toBe("");
+      expect(failed.err.includes("Starting the stack"), c.name).toBe(c.progress);
+      if (c.argv.includes("text")) {
+        expect(lines(failed).at(-1), c.name).toContain("error (server)");
+      } else if (c.progress) {
+        const last = JSON.parse(lines(failed).at(-1)!);
+        expect(Object.keys(last), c.name).toEqual(["ok", "error"]);
+        expect(last.error.code, c.name).toBe("server");
+        expect(lines(failed).length, c.name).toBeGreaterThan(1);
+      } else {
+        bad(failed, { exit: 6, code: "server", status: null, details: "null" }, c.name);
+      }
+
+      upReply = {};
+      const done = await stack(c.argv, { stdin: noInput(), stderrIsTTY: c.tty });
+      expect(done.code, c.name).toBe(0);
+      expect(done.err.includes("Starting the stack"), c.name).toBe(c.progress);
+      if (!c.argv.includes("text")) {
+        ok(done, { quiet: c.progress ? false : true });
+        if (!c.progress) expect(done.err, c.name).toBe("");
+      }
+    }
+  });
+
+  // A run with no format set is JSON, as in main.ts, so a pipe gets nothing and a terminal gets the lines.
+  pin(P.upFormat, async () => {
+    const up = makeStackCommands(fakeDeps()).find((c) => c.name === "up")!;
+    const log = vi.fn();
+    const call = async (extra: object, tty?: boolean) => {
+      afterUp = false;
+      await up.run({ client: {} as never, readFile: () => "", stdio: { input: noInput(), write: () => {}, log, stderrIsTTY: tty }, ...extra }, {});
+    };
+    await call({});
+    await call({ format: "json" }, false);
+    expect(log).not.toHaveBeenCalled();
+    await call({}, true);
+    expect(log).toHaveBeenCalled();
+    log.mockClear();
+    await call({ format: "text" });
+    expect(log).toHaveBeenCalled();
   });
 
   // `notice` is optional. When it is there it is third, right after `bootstrapped` and before `urls`, whatever

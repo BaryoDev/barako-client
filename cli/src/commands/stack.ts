@@ -811,10 +811,12 @@ export function makeStackCommands(deps: StackDeps): Command[] {
     offline: true,
     async run(ctx: RunContext, args) {
       const dir = stackDir(deps);
-      // Progress lines go to stderr in text mode only. In JSON mode stderr holds nothing on success and the
-      // one error line on failure, and stdout holds the one result line.
+      // Progress lines go to stderr when it is a terminal, in either format, and with `-o text` when it is
+      // not. With stderr captured and JSON (the default, also when `format` is not set), nothing is
+      // printed: stderr holds nothing on success and the one error line on failure, and stdout holds the
+      // one result line. On a terminal the error line is the last line of stderr.
       const progress = (line: string) => {
-        if (ctx.format !== "json") ctx.stdio?.log(line);
+        if (ctx.format === "text" || ctx.stdio?.stderrIsTTY === true) ctx.stdio?.log(line);
       };
       const wantPort = args.port === undefined ? undefined : parsePort(args.port);
       const wantLatest = args.latest === true;

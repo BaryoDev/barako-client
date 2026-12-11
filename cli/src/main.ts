@@ -27,6 +27,8 @@ export interface Io {
   stdin?: AsyncIterable<string | Uint8Array>;
   /** True when stdin is a terminal. `reset` asks only then. */
   isTTY?: boolean;
+  /** True when stderr is a terminal. `up` prints its progress lines then, in either format. */
+  stderrIsTTY?: boolean;
   /** Asks one question on the terminal and returns the answer. */
   ask?(question: string): Promise<string>;
   /** Calls back when stdout fails, such as a closed pipe (EPIPE). `mcp` stops serving then. */
@@ -239,6 +241,7 @@ export async function run(argv: string[], env: Env, io: Io): Promise<number> {
           input: io.stdin,
           write: (text) => io.write("stdout", text),
           log: (line) => io.write("stderr", line + "\n"),
+          stderrIsTTY: io.stderrIsTTY === true,
           onWriteError: io.onStdoutError,
         }
       : undefined;
@@ -270,6 +273,7 @@ if (/(^|[\\/])(main\.js|barako)$/.test(entry)) {
     },
     stdin: process.stdin,
     isTTY: process.stdin.isTTY === true,
+    stderrIsTTY: process.stderr.isTTY === true,
     ask: async (question) => {
       const rl = createInterface({ input: process.stdin, output: process.stderr });
       try {

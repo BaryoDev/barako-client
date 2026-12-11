@@ -165,7 +165,7 @@ barako apply -f cms.yaml --allow-destructive
 
 ## Local stack
 
-`barako up` runs core, Press (the site), Brew (the console), Postgres and Caddy with Docker Compose, from images pinned in this release. It needs Docker with Compose 2.17 or newer. The first run pulls the images and can take several minutes.
+`barako up` runs core, Press (the site), Brew (the console), Postgres and Caddy with Docker Compose, from images pinned in this release. It needs Docker with Compose 2.17 or newer. The first run pulls the images and can take several minutes. On a terminal `up` prints its progress while it runs. With stderr captured it prints none unless you pass `-o text`: a program reads one JSON line from stdout, and on failure one error line from stderr.
 
 | Host | What it serves |
 | --- | --- |
@@ -300,7 +300,7 @@ Failure goes to stderr:
 
 With `-o text` the output is indented JSON on success and one `error (code): message` line on failure.
 
-With the default `-o json`, stdout holds the one result line and stderr holds nothing on success and the one error line on failure. No command prints a progress line in JSON mode. `barako up` prints its progress (`Starting the stack...`, `Waiting for the API.`, `Signing in.`) on stderr with `-o text` only. `barako mcp` is the exception: stdout is the MCP protocol, and its banner and one log line per tool call go to stderr (see MCP server). `reset` asks `Delete all local stack data?` on a terminal when you do not pass `--yes`, and that question goes to stderr.
+With the default `-o json` and stderr captured (a pipe, a file, a program that reads it), stdout holds the one result line and stderr holds nothing on success and the one error line on failure. On a terminal, `barako up` prints its progress (`Starting the stack...`, `Waiting for the API.`, `Signing in.`) on stderr first, in either format, and the error line is the last line of stderr. With stderr captured and `-o text`, the progress lines are printed too. No other command prints a progress line. `barako mcp` is the exception to the rest: stdout is the MCP protocol, and its banner and one log line per tool call go to stderr (see MCP server). `reset` asks `Delete all local stack data?` on a terminal when you do not pass `--yes`, and that question goes to stderr.
 
 ## Exit codes
 

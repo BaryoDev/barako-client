@@ -746,7 +746,7 @@ describe("running states", () => {
 
   it("up tells stderr that images are pulled", async () => {
     const log = vi.fn();
-    await cmd("up")({}, { stdio: { input: [], write: () => {}, log } });
+    await cmd("up")({}, { format: "text", stdio: { input: [], write: () => {}, log } });
     expect(log.mock.calls[0]![0]).toContain("minutes");
   });
 
