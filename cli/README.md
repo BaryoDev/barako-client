@@ -323,7 +323,7 @@ BARAKO_URL=http://127.0.0.1:5188 BARAKO_FRESH_URL=http://127.0.0.1:5189 npm run 
 docker compose -f cli/test/compose.yml down -v
 ```
 
-`BARAKO_FRESH_URL` is a second instance with its own database. Without it the config round trip test is skipped. The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag. The config round trip test reads it too, and fails on any tag where the config routes answer 404. It skips while the built CLI loads a client older than 0.8.0.
+`BARAKO_FRESH_URL` is a second instance with its own database. Without it the config round trip test is skipped. The compose file holds test values only. Set `BARAKO_CMS_TAG` to use another core image tag. The config round trip test reads it too, and fails on any tag where the config routes answer 404. It skips while the built CLI loads a client older than 0.8.0. The attendance kit case in the same file needs core's built-in attendance kit, which is on master and in no release yet. It skips on 5.9.0, 5.10.0 and 5.10.1 and runs on master, and on any other tag a 404 for the kit fails it.
 
 ## License
 

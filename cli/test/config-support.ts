@@ -5,6 +5,12 @@ import { dirname, join } from "node:path";
 /** Core releases without the config routes. None of the ones CI runs: 5.9.0 already answers them. */
 export const PREDATES_CONFIG: string[] = [];
 
+/**
+ * Core releases without the built-in attendance kit. It is on core master (#1494) and in no release yet,
+ * so a 404 for it from one of these is the missing kit and not a failure.
+ */
+export const PREDATES_ATTENDANCE: string[] = ["5.9.0", "5.10.0", "5.10.1"];
+
 /** The first client release with the config calls the CLI needs. */
 export const CLIENT_WITH_CONFIG = "0.8.0";
 
@@ -67,4 +73,19 @@ export function configProbe(status: number, tag: string | undefined, clientVersi
     };
   }
   return { action: "run" };
+}
+
+/**
+ * What the attendance kit round trip does, from the status of POST /api/content-types/blueprints/attendance.
+ * 200 and 201 run it, and so does 409, which is a stack that already holds the kit from an earlier run. A 404
+ * from a core named in PREDATES_ATTENDANCE skips, with the reason. Anything else throws, so a core that has
+ * the kit and answers badly, or a 404 from master, fails the run.
+ */
+export function attendanceProbe(status: number, tag: string | undefined): ConfigProbe {
+  if (status === 200 || status === 201 || status === 409) return { action: "run" };
+  if (status === 404 && PREDATES_ATTENDANCE.includes(tag ?? "")) {
+    return { action: "skip", reason: `core ${tag} has no attendance kit, POST /api/content-types/blueprints/attendance answered 404. It is on core master and in no release yet.` };
+  }
+  const core = tag ? `core ${tag}` : "a core with BARAKO_CMS_TAG not set";
+  throw new Error(`POST /api/content-types/blueprints/attendance answered ${status} on ${core}. Only a release listed in PREDATES_ATTENDANCE may answer 404, so this is a failure.`);
 }
