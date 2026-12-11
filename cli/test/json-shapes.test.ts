@@ -6,8 +6,8 @@
 // CLI adds or guarantees (the envelope, nothing dropped, nothing added) and the rest is the server's
 // contract. Plan, apply and export keep their success pins in src/commands/config.test.ts.
 //
-// Known gaps are marked in the table and have a skipped test that says what the contract would be.
-// They are not fixed here, because changing what a published CLI prints is a decision for the owner.
+// A path whose output is not stable can be listed under `gaps` in the table, with a skipped test that says
+// what the contract would be. There are none now.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +76,7 @@ const P = {
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
   withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
   upQuiet: "up: with JSON output no progress line is printed, and a failure leaves one error line on stderr",
-  gapUpNotice: "known gap: up puts notice at a different place depending on where the notice came from",
+  upNotice: "up: notice sits right after bootstrapped, whether it came from the start, a running stack or the bootstrap",
 };
 
 const mine = (test: string): Ref => ({ file: THIS, test });
@@ -132,9 +132,8 @@ const SHAPES: Record<string, Entry> = {
     failure: [mine(P.usage), mine(P.mcpFailure)],
   },
   up: {
-    success: [mine(P.upSuccess)],
+    success: [mine(P.upSuccess), mine(P.upNotice)],
     failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet)],
-    gaps: [mine(P.gapUpNotice)],
   },
   status: { success: [mine(P.upStatus)], failure: [mine(P.usage), mine(P.stackFailures)] },
   down: { success: [mine(P.down)], failure: [mine(P.usage), mine(P.stackFailures)] },
@@ -155,10 +154,6 @@ const titles = new Set<string>();
 function pin(title: string, fn: () => void | Promise<void>) {
   titles.add(title);
   it(title, fn);
-}
-function pinSkipped(title: string, fn: () => void | Promise<void>) {
-  titles.add(title);
-  it.skip(title, fn);
 }
 
 /** The type of a JSON value as one word. An array says what it holds. */
@@ -1027,18 +1022,34 @@ describe("stack commands", () => {
     expect(text.err).toContain("Signing in.");
   });
 
-  // The notice key sits second when the notice came from the start of up (--latest), and after
-  // bootstrapped when it came from the bootstrap (a key file from an earlier up). The set of keys is
-  // the same, the order is not.
-  pinSkipped(P.gapUpNotice, async () => {
+  // `notice` is optional. When it is there it is third, right after `bootstrapped` and before `urls`, whatever
+  // made it: the start of up (--latest), a running stack whose files are older than this release, or the
+  // bootstrap (a key file left by an earlier up). Without a notice the shape is the one pinned above.
+  pin(P.upNotice, async () => {
+    const withNotice = UP_SHAPE.flatMap((pair) => (pair[0] === "bootstrapped" ? [pair, ["notice", "string"]] : [pair]));
+    const noticeAt = (x: object) => Object.keys(x).indexOf("notice");
+
     const fromStart = ok(await stack(["up", "--latest"]));
+    expect(shape(fromStart)).toEqual(withNotice);
+    expect(noticeAt(fromStart)).toBe(2);
+
+    // A running stack whose Caddyfile differs from this release's.
+    writeFileSync(join(dir(), "Caddyfile"), "old\n");
+    running = 5;
+    const stale = ok(await stack(["up", "--latest"]));
+    expect(stale.alreadyRunning).toBe(true);
+    expect(shape(stale)).toEqual(withNotice);
+
+    // A key file from an earlier up, with no state: the notice comes from the bootstrap.
     home = mkdtempSync(join(tmpdir(), "barako-shapes-"));
     homes.push(home);
+    running = 0;
     mkdirSync(dir(), { recursive: true });
     writeFileSync(join(dir(), "api-key"), "old-key");
     const fromBootstrap = ok(await stack(["up"]));
-    const gap = (x: object) => Object.keys(x).indexOf("notice") - Object.keys(x).indexOf("bootstrapped");
-    expect(gap(fromStart)).toBe(gap(fromBootstrap));
+    expect(shape(fromBootstrap)).toEqual(withNotice);
+    expect(fromBootstrap.alreadyRunning).toBe(false);
+    expect(fromBootstrap.notice).toContain("earlier barako up");
   });
 });
 

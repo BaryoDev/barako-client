@@ -861,7 +861,10 @@ export function makeStackCommands(deps: StackDeps): Command[] {
           writeIfChanged(join(dir, "state.json"), JSON.stringify(state, null, 2) + "\n", 0o600);
         }
         const merged = [typeof base.notice === "string" ? base.notice : undefined, ...notices].filter(Boolean).join(" ");
-        return { ...base, bootstrapped, ...(merged ? { notice: merged } : {}), ...summary(dir, state) };
+        // One place for `notice`, whichever step made it: right after `bootstrapped`, before the summary.
+        // Spreading `base` as it is would keep a notice from the start of up second.
+        const { notice: _started, ...rest } = base;
+        return { ...rest, bootstrapped, ...(merged ? { notice: merged } : {}), ...summary(dir, state) };
       };
       if (!existsSync(envPath)) {
         if (prior || (await volumeExists(deps))) {
