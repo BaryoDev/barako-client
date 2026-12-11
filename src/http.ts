@@ -205,16 +205,12 @@ export function toError(res: TextResponse): BarakoError {
   return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
 }
 
-/** A secret shorter than this is not redacted. A real preview token never is: the server issues 43
- *  characters (32 random bytes, base64url) or a signed token longer than that. A shorter one would
- *  mangle every message that holds the same letters. */
-export const MIN_SECRET_LENGTH = 16;
-
-/** `text` with every one of `secrets` replaced by `***`, as given and as percent-encoded. Run it
- *  before `clip`: a cut inside a secret leaves a prefix that no longer matches. */
+/** `text` with every one of `secrets` replaced by `***`, as given and as percent-encoded. An empty
+ *  string is skipped, any other is replaced whatever its length. Run it before `clip`: a cut inside a
+ *  secret leaves a prefix that no longer matches. */
 export function redactText(text: string, secrets: readonly string[] | undefined): string {
   if (!secrets?.length) return text;
-  const forms = [...new Set(secrets.filter((s) => s.length >= MIN_SECRET_LENGTH).flatMap((s) => [s, encodeURIComponent(s)]))];
+  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))];
   return forms.reduce((acc, f) => acc.split(f).join("***"), text);
 }
 

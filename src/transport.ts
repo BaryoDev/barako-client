@@ -29,8 +29,7 @@ export interface RequestOptions extends CallOptions {
   noStore?: boolean;
   /** Strings that must not appear in an error from this request, in the message or in a string
    *  inside the body. Each is replaced by `***`, as sent and as percent-encoded, before the text is cut
-   *  to its limit. A string under 16 characters is left alone. For a secret that
-   *  has to travel in the URL. A request with any also passes the plain http guard. */
+   *  to its limit. For a secret that has to travel in the URL. A request with any also passes the plain http guard. */
   redact?: readonly string[];
 }
 

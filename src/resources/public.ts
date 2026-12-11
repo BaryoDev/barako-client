@@ -56,7 +56,8 @@ export interface PublicBySlugOptions extends CallOptions {
    * throws. Like any credential it is refused over plain http to a host that is not loopback, unless
    * the client sets `allowInsecureHttp`; nothing is sent then. A token the server does not accept (wrong, expired, for another entry) is not an
    * error: the answer is the published entry, or `null` when there is none. An empty or blank string
-   * is no token and adds nothing to the request.
+   * is no token and adds nothing to the request. A token of 1 to 31 characters is refused with a
+   * `TypeError` before any request: the server issues 43 or more.
    */
   preview?: string;
 }
@@ -129,6 +130,14 @@ function filterPair(f: PublicFilter): Pair {
   return [key, String(v)];
 }
 
+/**
+ * The fewest characters a preview token can have. The shortest the server issues is 43: a share key
+ * is 32 random bytes in base64url (`ShareLinkKeys.NewKey`), and a signed link or an older JWT is
+ * longer, since its signature alone is 43. A shorter string is not a token, and `bySlug` refuses it
+ * before any request.
+ */
+export const MIN_PREVIEW_TOKEN_LENGTH = 32;
+
 /** The options object may come from plain JavaScript, so a value of the wrong kind is left out as
  *  it was before these options existed, and only a list of the right shape is read. */
 function includePair(names: unknown): Pair[] {
@@ -196,6 +205,11 @@ export function publicResource(transport: Transport, baseUrl: string): PublicRes
       }
       // A blank token is no token, as the server reads it. A token that is not blank is sent as it is.
       const preview = given !== undefined && given.trim() !== "" ? given : undefined;
+      if (preview !== undefined && preview.length < MIN_PREVIEW_TOKEN_LENGTH) {
+        throw new TypeError(
+          `The preview token is too short to be a preview token: a token has at least ${MIN_PREVIEW_TOKEN_LENGTH} characters.`,
+        );
+      }
       return orNull(
         transport.request<PublicContent>({
           method: "GET",
