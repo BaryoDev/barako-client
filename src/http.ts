@@ -210,7 +210,11 @@ export function toError(res: TextResponse): BarakoError {
  *  secret leaves a prefix that no longer matches. */
 export function redactText(text: string, secrets: readonly string[] | undefined): string {
   if (!secrets?.length) return text;
-  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))];
+  // The longest form first, so a secret that holds another (a token and the same with a newline) is
+  // replaced whole.
+  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))].sort(
+    (a, b) => b.length - a.length,
+  );
   return forms.reduce((acc, f) => acc.split(f).join("***"), text);
 }
 

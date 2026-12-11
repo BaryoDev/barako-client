@@ -56,8 +56,9 @@ export interface PublicBySlugOptions extends CallOptions {
    * throws. Like any credential it is refused over plain http to a host that is not loopback, unless
    * the client sets `allowInsecureHttp`; nothing is sent then. A token the server does not accept (wrong, expired, for another entry) is not an
    * error: the answer is the published entry, or `null` when there is none. An empty or blank string
-   * is no token and adds nothing to the request. A token of 1 to 31 characters is refused with a
-   * `TypeError` before any request: the server issues 43 or more.
+   * is no token and adds nothing to the request. White space around the token is trimmed first. A
+   * token of 1 to 31 characters once trimmed is refused with a `TypeError` before any request: the
+   * server issues 43 or more.
    */
   preview?: string;
 }
@@ -150,13 +151,16 @@ function includePair(names: unknown): Pair[] {
   return [["include", names.join(",")]];
 }
 
+const isEntry = (f: unknown): boolean => f !== null && typeof f === "object";
+
+/** A list of filters, with an entry that is not an object (a `null`) left out like any other wrong kind. */
 function filterPairs(filters: unknown): Pair[] {
-  return Array.isArray(filters) ? (filters as PublicFilter[]).map(filterPair) : [];
+  return Array.isArray(filters) ? (filters as PublicFilter[]).filter(isEntry).map(filterPair) : [];
 }
 
 function sortPair(sort: unknown): Pair[] {
   if (typeof sort === "string") return sort === "" ? [] : [["sort", sort]];
-  if (sort === null || typeof sort !== "object") return [];
+  if (sort === null || typeof sort !== "object" || Array.isArray(sort)) return [];
   const { field, direction } = sort as { field?: unknown; direction?: unknown };
   if (typeof field !== "string" || field === "") {
     throw new TypeError("A sort needs a field name.");
@@ -203,8 +207,9 @@ export function publicResource(transport: Transport, baseUrl: string): PublicRes
       if (given !== undefined && typeof given !== "string") {
         throw new TypeError("preview must be a string.");
       }
-      // A blank token is no token, as the server reads it. A token that is not blank is sent as it is.
-      const preview = given !== undefined && given.trim() !== "" ? given : undefined;
+      // White space around a token is not part of it (a trailing newline from a file or an environment
+      // variable), so the trimmed text is what is checked, sent and redacted, and a blank one is no token.
+      const preview = given?.trim() || undefined;
       if (preview !== undefined && preview.length < MIN_PREVIEW_TOKEN_LENGTH) {
         throw new TypeError(
           `The preview token is too short to be a preview token: a token has at least ${MIN_PREVIEW_TOKEN_LENGTH} characters.`,
@@ -214,7 +219,14 @@ export function publicResource(transport: Transport, baseUrl: string): PublicRes
         transport.request<PublicContent>({
           method: "GET",
           path: `/api/public/${pathSegment(type)}/${pathSegment(slug)}`,
-          ...(preview ? { query: [["preview", preview]], noStore: true, redact: [preview] } : {}),
+          ...(preview
+            ? {
+                query: [["preview", preview]],
+                noStore: true,
+                // The text as given too, in case an error quotes the caller's own input.
+                redact: preview === given ? [preview] : [preview, given as string],
+              }
+            : {}),
           ...callOpts(opts),
         }),
       );
