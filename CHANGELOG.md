@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+The library, `@baryodev/barako-client`.
+
+- `public.list` takes `include`, `filter` and `sort` next to `page` and `pageSize`, and `public.bySlug` takes a `preview` token as a third argument next to `signal` and `timeoutMs`. `include` is a list of reference fields, sent as one `include` parameter. `filter` is a list of `{ field, op, value }`, each sent as its own `filter[field][op]=value`, in order, and `op` is one of `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `has` or `near` (a point for `near`). `sort` is `"field"`, `"-field"` or `{ field, direction }`, and the server takes one. An option that is not set, an empty array and an empty string add nothing, so a call that compiled before sends the same request. A value is percent-encoded, a filter value that is not text, a boolean or a finite number and an include name with a comma are refused before any request. The server limits (5 includes, 5 filters, 256 characters a value) are not checked in the client. `has` and the 256 character limit are from barakoCMS 4.6, the rest from 4.0. `include`, `filter` and `sort` on the options object are now read, so a caller that already passed those properties (from plain JavaScript, or in an object it spread from other data) sees them sent. A value of the wrong kind (`include` or `filter` that is not a list, a `sort` that is not text or an object, such as an array, and a `null` entry in `filter`) is left out, as before.
+- The preview token is sent as the `preview` query parameter, the only place the server reads it. The request asks fetch for `cache: "no-store"`, the token is replaced by `***` in the message and body of any error from that call (before the text is cut to 500 characters, so a cut inside the token leaves no part of it), and the token is refused over plain http to a host that is not loopback, as every credential is. The token is trimmed first, so a trailing newline is not sent. A blank token (empty or white space) is no token: nothing is sent and the guard does not apply. A token that is not blank and has fewer than 32 characters once trimmed is refused with a `TypeError` before any request, since the server issues 43 or more. A token the server does not accept is not an error: the call returns the published entry, or `null`.
+- New types `PublicFilter`, `PublicFilterOp`, `PublicFilterValue`, `PublicSort` and `PublicBySlugOptions`. `PublicListQuery` has the three new optional fields.
+
 ## barako 0.3.0
 
 The CLI, `@baryodev/barako`. The JSON output of `up` and of the withheld error is now stable on every path, and a test pins the shape of every command.
