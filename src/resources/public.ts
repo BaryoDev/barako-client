@@ -39,7 +39,7 @@ export interface PublicListQuery {
   include?: readonly string[];
   /**
    * Narrow the list, in order. Each one is its own `filter[field][op]` parameter, and the same field
-   * may appear twice. At most 5 (the server answers 400 for more), a value up to 256 characters. An
+   * may appear twice. At most 5 (the server answers 400 for more), a value up to 256 characters (from barakoCMS 4.6). An
    * empty array adds nothing to the request.
    */
   filter?: readonly PublicFilter[];
@@ -55,8 +55,8 @@ export interface PublicBySlugOptions extends CallOptions {
    * asks fetch not to cache the answer, and the token is replaced by `***` in any error this call
    * throws. Like any credential it is refused over plain http to a host that is not loopback, unless
    * the client sets `allowInsecureHttp`; nothing is sent then. A token the server does not accept (wrong, expired, for another entry) is not an
-   * error: the answer is the published entry, or `null` when there is none. An empty string adds
-   * nothing to the request.
+   * error: the answer is the published entry, or `null` when there is none. An empty or blank string
+   * is no token and adds nothing to the request.
    */
   preview?: string;
 }
@@ -129,8 +129,10 @@ function filterPair(f: PublicFilter): Pair {
   return [key, String(v)];
 }
 
-function includePair(names: readonly string[]): Pair[] {
-  if (names.length === 0) return [];
+/** The options object may come from plain JavaScript, so a value of the wrong kind is left out as
+ *  it was before these options existed, and only a list of the right shape is read. */
+function includePair(names: unknown): Pair[] {
+  if (!Array.isArray(names) || names.length === 0) return [];
   for (const n of names) {
     if (typeof n !== "string" || n.trim() === "" || n.includes(",")) {
       throw new TypeError(`Invalid include name: ${JSON.stringify(n)}. A name is a field name with no comma.`);
@@ -139,13 +141,18 @@ function includePair(names: readonly string[]): Pair[] {
   return [["include", names.join(",")]];
 }
 
-function sortPair(sort: PublicSort | undefined): Pair[] {
-  if (sort == null || sort === "") return [];
-  if (typeof sort === "string") return [["sort", sort]];
-  if (typeof sort.field !== "string" || sort.field === "") {
+function filterPairs(filters: unknown): Pair[] {
+  return Array.isArray(filters) ? (filters as PublicFilter[]).map(filterPair) : [];
+}
+
+function sortPair(sort: unknown): Pair[] {
+  if (typeof sort === "string") return sort === "" ? [] : [["sort", sort]];
+  if (sort === null || typeof sort !== "object") return [];
+  const { field, direction } = sort as { field?: unknown; direction?: unknown };
+  if (typeof field !== "string" || field === "") {
     throw new TypeError("A sort needs a field name.");
   }
-  return [["sort", sort.direction === "desc" ? `-${sort.field}` : sort.field]];
+  return [["sort", direction === "desc" ? `-${field}` : field]];
 }
 
 /** The query string pairs of a list, the page first, then include, filters and sort. A call that
@@ -155,8 +162,8 @@ function listPairs(query: PublicListQuery | undefined): Pair[] | undefined {
   return [
     ["page", query.page],
     ["pageSize", query.pageSize],
-    ...includePair(query.include ?? []),
-    ...(query.filter ?? []).map(filterPair),
+    ...includePair(query.include),
+    ...filterPairs(query.filter),
     ...sortPair(query.sort),
   ];
 }
@@ -183,10 +190,12 @@ export function publicResource(transport: Transport, baseUrl: string): PublicRes
       }),
 
     bySlug: async (type, slug, opts) => {
-      const preview = opts?.preview;
-      if (preview !== undefined && typeof preview !== "string") {
+      const given = opts?.preview;
+      if (given !== undefined && typeof given !== "string") {
         throw new TypeError("preview must be a string.");
       }
+      // A blank token is no token, as the server reads it. A token that is not blank is sent as it is.
+      const preview = given !== undefined && given.trim() !== "" ? given : undefined;
       return orNull(
         transport.request<PublicContent>({
           method: "GET",
