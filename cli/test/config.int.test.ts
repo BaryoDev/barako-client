@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { clientVersionLoadedBy, configProbe } from "./config-support";
+import { attendanceProbe, clientVersionLoadedBy, configProbe } from "./config-support";
 
 // Exports the configuration of one instance, applies it to a fresh one, and asserts that a second
 // plan against the fresh one is empty. Skipped unless BARAKO_URL (the instance to export from) and
 // BARAKO_FRESH_URL (an instance with a database of its own that nothing has been applied to) are both
 // set. It also skips, with the reason, when the built CLI loads a client older than 0.8.0 (see
 // config-support.ts). On any core, a 404 from the export route fails the suite.
+// The attendance kit case also needs core's built-in attendance kit, which is on master and in no release
+// yet, so it skips on 5.9.0 and runs on master. On any other core a 404 for the kit fails it.
 // Start both with cli/test/compose.yml. See cli/README.md.
 //
 // Core does not let an API key hold manage_config, so the CLI is given the token of the admin who
@@ -178,4 +180,84 @@ describe.skipIf(!SOURCE || !FRESH)("barako config: export, apply to a fresh inst
     expect(refused.json.error.code).toBe("validation");
     expect(refused.json.error.message).toContain("version");
   }, 60_000);
+
+  it("the attendance kit exports to YAML, applies to the fresh instance, and a second apply changes nothing", async (ctx) => {
+    if (skipReason) ctx.skip(skipReason);
+
+    // Needs core's built-in kit. A rerun on the same stack finds it there (409), which is fine.
+    const kit = await call(SOURCE, "POST", "/api/content-types/blueprints/attendance", {}, sourceToken);
+    const outcome = attendanceProbe(kit.status, process.env.BARAKO_CMS_TAG);
+    if (outcome.action === "skip") {
+      console.warn(`barako attendance round trip skipped: ${outcome.reason}`);
+      ctx.skip(outcome.reason);
+    }
+
+    // The kit holds two content types and nothing else: no workflow, no role.
+    const attendance = ["--sections", "contentTypes", "--types", "employee,time-entry"];
+    const doc = join(tmp, "attendance.yaml");
+    const exported = await barako(SOURCE, sourceToken, ["export", "-f", doc, ...attendance]);
+    expect(exported.code, exported.stderr).toBe(0);
+    expect(exported.json.result.sections).toEqual(["contentTypes"]);
+    const yaml = readFileSync(doc, "utf8");
+    expect(yaml).toMatch(/^version: 1$/m);
+    expect(yaml).toContain("employee");
+    expect(yaml).toContain("time-entry");
+
+    // The fresh instance has neither type, so the first plan creates both and changes nothing.
+    const before = await barako(FRESH, freshToken, ["plan", "-f", doc]);
+    expect(before.code, before.stderr).toBe(0);
+    expect(before.json.result.applied).toBe(false);
+    expect(before.json.result.isEmpty).toBe(false);
+    expect(before.json.result.hasDestructiveChanges).toBe(false);
+    const planned = before.json.result.sections.flatMap((s: any) => s.changes.map((c: any) => `${s.section} ${c.kind} ${c.key}`)).join("\n");
+    expect(planned).toMatch(/contentTypes create .*employee/);
+    expect(planned).toMatch(/contentTypes create .*time-entry/);
+
+    const first = await barako(FRESH, freshToken, ["apply", "-f", doc]);
+    expect(first.code, first.stderr).toBe(0);
+    expect(first.json.result.applied).toBe(true);
+    expect(first.json.result.errors).toEqual([]);
+
+    // The fresh instance now has the kit's types with their fields, as the source has them.
+    const read = async (base: string, token: string) => {
+      const r = await barako(base, token, ["export", ...attendance]);
+      expect(r.code, r.stderr).toBe(0);
+      return JSON.parse(r.stdout).result.contentTypes as Record<string, any>;
+    };
+    const fieldsOf = (type: any): Record<string, any> => Object.fromEntries(((type?.fields ?? []) as any[]).map((f) => [f.name, f]));
+    const fresh = await read(FRESH, freshToken);
+    expect(Object.keys(fresh).sort()).toEqual(["employee", "time-entry"]);
+    expect(fresh).toEqual(await read(SOURCE, sourceToken));
+    const employee = fieldsOf(fresh.employee);
+    expect(Object.keys(employee)).toEqual(["Name", "Email", "HoursLast7Days", "EntriesThisMonth"]);
+    expect(employee.Name).toMatchObject({ type: "string", isRequired: true });
+    expect(employee.Email.type).toBe("email");
+    expect(employee.HoursLast7Days).toMatchObject({ type: "decimal", rollup: { from: "time-entry", via: "Employee", fn: "sum", field: "Hours" } });
+    expect(employee.EntriesThisMonth).toMatchObject({ type: "int", rollup: { from: "time-entry", via: "Employee", fn: "count" } });
+    const entry = fieldsOf(fresh["time-entry"]);
+    expect(Object.keys(entry)).toEqual(["Employee", "TimeIn", "TimeOut", "Hours", "Note"]);
+    expect(entry.Employee).toMatchObject({ type: "reference", referenceType: "employee", isRequired: true });
+    expect(entry.TimeIn.type).toBe("datetime");
+    expect(entry.TimeOut.type).toBe("datetime");
+    expect(entry.Hours).toMatchObject({ type: "decimal", computed: { fn: "hours" } });
+
+    // The second apply changes nothing: exit 0, no change in any section, and the types are as they were.
+    const second = await barako(FRESH, freshToken, ["apply", "-f", doc]);
+    expect(second.code, second.stderr).toBe(0);
+    expect(second.json.result.isEmpty).toBe(true);
+    expect(second.json.result.errors).toEqual([]);
+    expect(second.json.result.refusals).toEqual([]);
+    for (const section of second.json.result.sections) expect(section.changes, section.section).toEqual([]);
+    expect(await read(FRESH, freshToken)).toEqual(fresh);
+
+    // A plan after it is empty too, in JSON and in text.
+    const plan = await barako(FRESH, freshToken, ["plan", "-f", doc]);
+    expect(plan.code, plan.stderr).toBe(0);
+    expect(plan.json.result.applied).toBe(false);
+    expect(plan.json.result.isEmpty).toBe(true);
+    for (const section of plan.json.result.sections) expect(section.changes, section.section).toEqual([]);
+    const text = await barako(FRESH, freshToken, ["plan", "-f", doc, "-o", "text"]);
+    expect(text.code).toBe(0);
+    expect(text.stdout.split("\n")[0]).toBe("Nothing to change.");
+  }, 180_000);
 });

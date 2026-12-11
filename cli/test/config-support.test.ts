@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientVersionLoadedBy, configProbe, versionAtLeast } from "./config-support";
+import { attendanceProbe, clientVersionLoadedBy, configProbe, versionAtLeast } from "./config-support";
 
 describe("configProbe", () => {
   it("runs the round trip when the route answers and the client has the config calls", () => {
@@ -33,6 +33,35 @@ describe("configProbe", () => {
     expect(p.reason).toContain("0.8.0");
     expect(configProbe(200, "master", "0.7.9").action).toBe("skip");
     expect(configProbe(200, "master", "0.8.0-rc.1").action).toBe("run");
+  });
+});
+
+describe("attendanceProbe", () => {
+  it("runs when the kit is applied, or is already there from an earlier run", () => {
+    expect(attendanceProbe(200, "master")).toEqual({ action: "run" });
+    expect(attendanceProbe(201, "master")).toEqual({ action: "run" });
+    expect(attendanceProbe(409, "master")).toEqual({ action: "run" });
+  });
+
+  it("skips on a 404 from a release that has no attendance kit, and says which route", () => {
+    for (const tag of ["5.9.0", "5.10.0", "5.10.1"]) {
+      const out = attendanceProbe(404, tag);
+      expect(out.action).toBe("skip");
+      expect(out.reason).toContain(`core ${tag}`);
+      expect(out.reason).toContain("/api/content-types/blueprints/attendance");
+    }
+  });
+
+  it("fails on a 404 from master, from a tag not listed, or with no tag", () => {
+    expect(() => attendanceProbe(404, "master")).toThrow(/answered 404 on core master/);
+    expect(() => attendanceProbe(404, "6.0.0")).toThrow(/404/);
+    expect(() => attendanceProbe(404, undefined)).toThrow(/BARAKO_CMS_TAG not set/);
+  });
+
+  it("fails on any other status, even on a release that has no kit", () => {
+    expect(() => attendanceProbe(400, "master")).toThrow(/400/);
+    expect(() => attendanceProbe(403, "5.9.0")).toThrow(/403/);
+    expect(() => attendanceProbe(500, "5.9.0")).toThrow(/500/);
   });
 });
 
