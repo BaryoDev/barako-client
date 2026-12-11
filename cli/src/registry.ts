@@ -37,6 +37,9 @@ export interface Stdio {
   write(text: string): void;
   /** Writes one line to stderr. */
   log(line: string): void;
+  /** True when stderr is a terminal. A command prints its progress lines there in either format, and
+   *  elsewhere only with `-o text`. The one place that says so, so a test can set it. */
+  stderrIsTTY?: boolean;
   /** Calls back when a write failed later, for example a closed stdout pipe. */
   onWriteError?(cb: () => void): void;
 }

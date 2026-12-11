@@ -165,7 +165,7 @@ barako apply -f cms.yaml --allow-destructive
 
 ## Local stack
 
-`barako up` runs core, Press (the site), Brew (the console), Postgres and Caddy with Docker Compose, from images pinned in this release. It needs Docker with Compose 2.17 or newer. The first run pulls the images and can take several minutes.
+`barako up` runs core, Press (the site), Brew (the console), Postgres and Caddy with Docker Compose, from images pinned in this release. It needs Docker with Compose 2.17 or newer. The first run pulls the images and can take several minutes. On a terminal `up` prints its progress while it runs. With stderr captured it prints none unless you pass `-o text`: a program reads one JSON line from stdout, and on failure one error line from stderr.
 
 | Host | What it serves |
 | --- | --- |
@@ -299,6 +299,12 @@ Failure goes to stderr:
 ```
 
 With `-o text` the output is indented JSON on success and one `error (code): message` line on failure.
+
+When a result would print the API key, JSON mode prints this error instead, with exit 6: `{"ok":false,"error":{"code":"server","status":null,"message":"output withheld: it contained the API key","details":null}}`. It has the same keys as every other error, and `status` is `null` because it is not an HTTP answer.
+
+`barako up` returns `alreadyRunning`, `bootstrapped`, then `urls`, `adminUser`, `passwordFile`, `passwordKey` and `versions`, and `apiKeyFile` and `mcp` when the key file exists. When there is something to say, an optional string `notice` sits right after `bootstrapped`, whatever made it. Several notices are joined with one space, the one from the start of `up` first.
+
+With the default `-o json` and stderr captured (a pipe, a file, a program that reads it), stdout holds the one result line and stderr holds nothing on success and the one error line on failure. On a terminal, `barako up` prints its progress (`Starting the stack...`, `Waiting for the API.`, `Signing in.`) on stderr first, in either format, and the error line is the last line of stderr. With stderr captured and `-o text`, the progress lines are printed too. No other command prints a progress line. `barako mcp` is the exception to the rest: stdout is the MCP protocol, and its banner and one log line per tool call go to stderr (see MCP server). `reset` asks `Delete all local stack data?` on a terminal when you do not pass `--yes`, and that question goes to stderr.
 
 ## Exit codes
 

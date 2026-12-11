@@ -6,8 +6,7 @@
 // CLI adds or guarantees (the envelope, nothing dropped, nothing added) and the rest is the server's
 // contract. Plan, apply and export keep their success pins in src/commands/config.test.ts.
 //
-// Known gaps are marked in the table and have a skipped test that says what the contract would be.
-// They are not fixed here, because changing what a published CLI prints is a decision for the owner.
+// There are no known gaps: every path of every command is pinned.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,8 +36,6 @@ type Pins = Ref[] | { reason: string };
 interface Entry {
   success: Pins;
   failure: Pins;
-  /** A path whose output is not stable or not in the envelope. Each names its skipped test. */
-  gaps?: Ref[];
 }
 
 const P = {
@@ -74,9 +71,11 @@ const P = {
   http: "every command that calls the server answers each refusal and a network failure in the error envelope",
   codes: "the error envelope has the same keys and value types for every error code",
   walk: "every registered command has an entry in the shape table, and every entry names a command that exists",
-  gapWithheld: "known gap: the withheld output has the same keys as every other error",
-  gapUpStderr: "known gap: a failed up prints progress lines before the error, so stderr is not one JSON line",
-  gapUpNotice: "known gap: up puts notice at a different place depending on where the notice came from",
+  withheld: "the withheld output has the keys of every other error and holds none of the withheld value",
+  upQuiet: "up: progress lines go to a terminal in either format, and to a pipe only with -o text",
+  upBootstrapFailure: "up: a failure in the bootstrap leaves the one error line on a pipe, and ends a terminal's stderr with it",
+  upFormat: "up: a run with no format set means JSON, so a pipe gets no progress line",
+  upNotice: "up: notice sits right after bootstrapped, whether it came from the start, a running stack or the bootstrap",
 };
 
 const mine = (test: string): Ref => ({ file: THIS, test });
@@ -132,9 +131,8 @@ const SHAPES: Record<string, Entry> = {
     failure: [mine(P.usage), mine(P.mcpFailure)],
   },
   up: {
-    success: [mine(P.upSuccess)],
-    failure: [mine(P.usage), mine(P.upFailure)],
-    gaps: [mine(P.gapUpStderr), mine(P.gapUpNotice)],
+    success: [mine(P.upSuccess), mine(P.upNotice), mine(P.upFormat)],
+    failure: [mine(P.usage), mine(P.upFailure), mine(P.upQuiet), mine(P.upBootstrapFailure)],
   },
   status: { success: [mine(P.upStatus)], failure: [mine(P.usage), mine(P.stackFailures)] },
   down: { success: [mine(P.down)], failure: [mine(P.usage), mine(P.stackFailures)] },
@@ -155,10 +153,6 @@ const titles = new Set<string>();
 function pin(title: string, fn: () => void | Promise<void>) {
   titles.add(title);
   it(title, fn);
-}
-function pinSkipped(title: string, fn: () => void | Promise<void>) {
-  titles.add(title);
-  it.skip(title, fn);
 }
 
 /** The type of a JSON value as one word. An array says what it holds. */
@@ -335,13 +329,43 @@ describe("the error envelope", () => {
     expect(empty.text).toBe('{"ok":true,"result":null}\n');
   });
 
-  // output.ts answers with a fixed line when the result held the API key. The line has no `details` and
-  // its status is 0, where every other error has `details` and a status that is null or an HTTP status.
-  pinSkipped(P.gapWithheld, () => {
-    const r = render({ ok: true, result: { toJSON: () => "leak SECRETKEY" } }, "SECRETKEY");
-    const body = JSON.parse(r.text);
-    expect(Object.keys(body.error)).toEqual(["code", "status", "message", "details"]);
-    expect(body.error.status).toBeNull();
+  // output.ts answers with a fixed line when the result held a form of the API key after the scrub. It has
+  // the keys of every other error, `status` is null as for any error that is not an HTTP answer, and
+  // `details` is null, so the withheld value is nowhere in it.
+  pin(P.withheld, async () => {
+    const secret = 'a b/"c';
+    const forms = [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)];
+    const direct = render({ ok: true, result: { toJSON: () => `leak ${forms.join(" ")}` } }, secret);
+    expect(direct.stream).toBe("stderr");
+    expect(direct.exit).toBe(6);
+    expect(direct.text.trim().split("\n")).toHaveLength(1);
+    const body = JSON.parse(direct.text);
+    expect(Object.keys(body)).toEqual(["ok", "error"]);
+    expect(shape(body.error)).toEqual([
+      ["code", "string"],
+      ["status", "null"],
+      ["message", "string"],
+      ["details", "null"],
+    ]);
+    expect(body.error.code).toBe("server");
+    expect(body.error.message).toBe("output withheld: it contained the API key");
+    for (const f of forms) expect(direct.text).not.toContain(f);
+    expect(direct.text).not.toContain("leak");
+
+    // Through the whole CLI, with a command whose result leaks the key after the scrub.
+    const key = ENV.BARAKO_API_KEY;
+    const leaky: Command = { name: "leaky", summary: "", args: [], run: async () => ({ toJSON: () => `leak ${key}` }) };
+    commands.push(leaky);
+    try {
+      const r = await cli(["leaky"]);
+      const e = bad(r, { exit: 6, code: "server", status: null, details: "null" });
+      expect(e.message).toBe("output withheld: it contained the API key");
+      expect(r.out).toBe("");
+      expect(r.out + r.err).not.toContain(key);
+      expect(r.out + r.err).not.toContain("leak");
+    } finally {
+      commands.splice(commands.indexOf(leaky), 1);
+    }
   });
 
   pin(P.usage, async () => {
@@ -761,6 +785,7 @@ describe("stack commands", () => {
   let psAll: string;
   let counter: number;
   let clock: number;
+  let apiOverride: ((req: { url: string; method: string }) => HttpReply) | undefined;
   let originals: Map<number, Command>;
 
   const api = (req: { url: string; method: string }): HttpReply => {
@@ -805,7 +830,7 @@ describe("stack commands", () => {
       },
       home: () => home,
       async http(req) {
-        return api(req);
+        return (apiOverride ?? api)(req);
       },
       async sleep(ms) {
         clock += ms;
@@ -831,6 +856,7 @@ describe("stack commands", () => {
     psAll = "";
     counter = 0;
     clock = 0;
+    apiOverride = undefined;
     // The registered commands use the real docker. Swap in the same commands on the fake, and put the
     // originals back after, so the registry the walking test reads is unchanged.
     originals = new Map();
@@ -867,10 +893,9 @@ describe("stack commands", () => {
   ];
 
   pin(P.upSuccess, async () => {
-    // Progress goes to stderr, so stdout is still one line.
+    // With a standard input, as the real CLI has, stdout is one line and stderr holds nothing.
     const first = await stack(["up"], { stdin: noInput() });
-    const res = ok(first, { quiet: false });
-    expect(first.err).toContain("Starting the stack");
+    const res = ok(first);
     expect(shape(res)).toEqual(UP_SHAPE);
     expect(shape(res.urls)).toEqual(URLS);
     expect(Object.keys(res.versions)).toEqual(["core", "press", "brew", "postgres", "caddy"]);
@@ -980,26 +1005,118 @@ describe("stack commands", () => {
     expect(e.message).toContain("--yes");
   });
 
-  // On a failure after the first progress line, stderr holds the progress lines and then the error. A
-  // script that parses stderr as the error line fails on the first line.
-  pinSkipped(P.gapUpStderr, async () => {
-    upReply = { code: 1, stderr: "boom" };
-    const r = await stack(["up"], { stdin: noInput() });
-    for (const line of r.err.trim().split("\n")) expect(() => JSON.parse(line), line).not.toThrow();
+  // Progress lines go to stderr when it is a terminal, whatever the format, and otherwise only with -o text.
+  // With stderr captured and JSON, stderr holds nothing on success and exactly the one error line on
+  // failure. On a terminal the progress comes first and the error line is the last line.
+  pin(P.upQuiet, async () => {
+    const cases = [
+      { name: "terminal, json", argv: ["up"], tty: true, progress: true },
+      { name: "terminal, text", argv: ["up", "-o", "text"], tty: true, progress: true },
+      { name: "pipe, json", argv: ["up"], tty: false, progress: false },
+      { name: "pipe, text", argv: ["up", "-o", "text"], tty: false, progress: true },
+    ];
+    for (const c of cases) {
+      const lines = (r: Run) => r.err.trim().split("\n").filter(Boolean);
+
+      upReply = { code: 1, stderr: "boom" };
+      const failed = await stack(c.argv, { stdin: noInput(), stderrIsTTY: c.tty });
+      expect(failed.code, c.name).toBe(6);
+      expect(failed.out, c.name).toBe("");
+      expect(failed.err.includes("Starting the stack"), c.name).toBe(c.progress);
+      if (c.argv.includes("text")) {
+        expect(lines(failed).at(-1), c.name).toContain("error (server)");
+      } else if (c.progress) {
+        const last = JSON.parse(lines(failed).at(-1)!);
+        expect(Object.keys(last), c.name).toEqual(["ok", "error"]);
+        expect(last.error.code, c.name).toBe("server");
+        expect(lines(failed).length, c.name).toBeGreaterThan(1);
+      } else {
+        bad(failed, { exit: 6, code: "server", status: null, details: "null" }, c.name);
+      }
+
+      upReply = {};
+      const done = await stack(c.argv, { stdin: noInput(), stderrIsTTY: c.tty });
+      expect(done.code, c.name).toBe(0);
+      expect(done.err.includes("Starting the stack"), c.name).toBe(c.progress);
+      if (!c.argv.includes("text")) {
+        ok(done, { quiet: c.progress ? false : true });
+        if (!c.progress) expect(done.err, c.name).toBe("");
+      }
+    }
   });
 
-  // The notice key sits second when the notice came from the start of up (--latest), and after
-  // bootstrapped when it came from the bootstrap (a key file from an earlier up). The set of keys is
-  // the same, the order is not.
-  pinSkipped(P.gapUpNotice, async () => {
+  // The progress calls inside the bootstrap ("Waiting for the API.", "Signing in.") follow the same rule.
+  pin(P.upBootstrapFailure, async () => {
+    apiOverride = () => ({ status: 503, body: "" });
+    const piped = await stack(["up"], { stdin: noInput(), stderrIsTTY: false });
+    const e = bad(piped, { exit: 6, code: "network", status: null, details: "null" });
+    expect(e.message).toContain("90 seconds");
+
+    const terminal = await stack(["up"], { stdin: noInput(), stderrIsTTY: true });
+    expect(terminal.code).toBe(6);
+    const lines = terminal.err.trim().split("\n");
+    expect(lines).toContain("Waiting for the API.");
+    const last = JSON.parse(lines.at(-1)!);
+    expect(Object.keys(last)).toEqual(["ok", "error"]);
+    expect(last.error.code).toBe("network");
+  });
+
+  // A run with no format set is JSON, as in main.ts, so a pipe gets nothing and a terminal gets the lines.
+  pin(P.upFormat, async () => {
+    const up = makeStackCommands(fakeDeps()).find((c) => c.name === "up")!;
+    const log = vi.fn();
+    const call = async (extra: object, tty?: boolean) => {
+      afterUp = false;
+      await up.run({ client: {} as never, readFile: () => "", stdio: { input: noInput(), write: () => {}, log, stderrIsTTY: tty }, ...extra }, {});
+    };
+    await call({});
+    await call({ format: "json" }, false);
+    expect(log).not.toHaveBeenCalled();
+    await call({}, true);
+    expect(log).toHaveBeenCalled();
+    log.mockClear();
+    await call({ format: "text" });
+    expect(log).toHaveBeenCalled();
+  });
+
+  // `notice` is optional. When it is there it is third, right after `bootstrapped` and before `urls`, whatever
+  // made it: the start of up (--latest), a running stack whose files are older than this release, or the
+  // bootstrap (a key file left by an earlier up). Without a notice the shape is the one pinned above.
+  pin(P.upNotice, async () => {
+    const withNotice = UP_SHAPE.flatMap((pair) => (pair[0] === "bootstrapped" ? [pair, ["notice", "string"]] : [pair]));
+    const noticeAt = (x: object) => Object.keys(x).indexOf("notice");
+
     const fromStart = ok(await stack(["up", "--latest"]));
+    expect(shape(fromStart)).toEqual(withNotice);
+    expect(noticeAt(fromStart)).toBe(2);
+
+    // A running stack whose Caddyfile differs from this release's.
+    writeFileSync(join(dir(), "Caddyfile"), "old\n");
+    running = 5;
+    const stale = ok(await stack(["up", "--latest"]));
+    expect(stale.alreadyRunning).toBe(true);
+    expect(shape(stale)).toEqual(withNotice);
+
+    // A key file from an earlier up, with no state: the notice comes from the bootstrap.
+    home = mkdtempSync(join(tmpdir(), "barako-shapes-"));
+    homes.push(home);
+    running = 0;
+    mkdirSync(dir(), { recursive: true });
+    writeFileSync(join(dir(), "api-key"), "old-key");
+    const fromBootstrap = ok(await stack(["up"]));
+    expect(shape(fromBootstrap)).toEqual(withNotice);
+    expect(fromBootstrap.alreadyRunning).toBe(false);
+    expect(fromBootstrap.notice).toContain("earlier barako up");
+
+    // Both at once: the notice from the start comes first, then the one from the bootstrap, joined with one
+    // space. Neither is dropped, and the key is still in the one place.
     home = mkdtempSync(join(tmpdir(), "barako-shapes-"));
     homes.push(home);
     mkdirSync(dir(), { recursive: true });
     writeFileSync(join(dir(), "api-key"), "old-key");
-    const fromBootstrap = ok(await stack(["up"]));
-    const gap = (x: object) => Object.keys(x).indexOf("notice") - Object.keys(x).indexOf("bootstrapped");
-    expect(gap(fromStart)).toBe(gap(fromBootstrap));
+    const both = ok(await stack(["up", "--latest"]));
+    expect(shape(both)).toEqual(withNotice);
+    expect(both.notice).toBe(`${fromStart.notice} ${fromBootstrap.notice}`);
   });
 });
 
@@ -1031,7 +1148,7 @@ describe("the shape table", () => {
     // Every named test must exist.
     const lost: string[] = [];
     for (const [name, entry] of Object.entries(SHAPES)) {
-      for (const ref of [...refsOf(entry.success), ...refsOf(entry.failure), ...(entry.gaps ?? [])]) {
+      for (const ref of [...refsOf(entry.success), ...refsOf(entry.failure)]) {
         if (!exists(ref)) lost.push(`${name}: ${ref.file} has no test named "${ref.test}"`);
       }
       for (const pins of [entry.success, entry.failure]) {
