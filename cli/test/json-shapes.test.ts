@@ -1116,11 +1116,7 @@ describe("stack commands", () => {
     writeFileSync(join(dir(), "api-key"), "old-key");
     const both = ok(await stack(["up", "--latest"]));
     expect(shape(both)).toEqual(withNotice);
-    const first = both.notice.indexOf("Using the newest published images");
-    const second = both.notice.indexOf("An API key from an earlier barako up");
-    expect(first).toBe(0);
-    expect(second).toBeGreaterThan(first);
-    expect(both.notice.slice(first, second).endsWith(". ")).toBe(true);
+    expect(both.notice).toBe(`${fromStart.notice} ${fromBootstrap.notice}`);
   });
 });
 
