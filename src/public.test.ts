@@ -83,8 +83,14 @@ describe("include", () => {
     expect(url()).toBe(`${LIST}?page=1`);
   });
 
-  it("refuses a name with a comma, or a blank one, before any request", async () => {
-    for (const bad of ["a,b", "", "  "]) {
+  it("refuses a name with a comma before any request", async () => {
+    const { cms, calls } = setup();
+    await expect(cms.public.list("post", { include: ["a,b"] })).rejects.toBeInstanceOf(TypeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses a blank name before any request", async () => {
+    for (const bad of ["", "  "]) {
       const { cms, calls } = setup();
       await expect(cms.public.list("post", { include: [bad] })).rejects.toBeInstanceOf(TypeError);
       expect(calls).toHaveLength(0);
@@ -149,6 +155,9 @@ describe("filter", () => {
       await expect(cms.public.list("post", { filter })).rejects.toBeInstanceOf(TypeError);
       expect(calls).toHaveLength(0);
     }
+  });
+
+  it("refuses a near filter whose point or radius is not a finite number, before any request", async () => {
     const { cms, calls } = setup();
     const near = [{ field: "L", op: "near", value: { lat: 1, lng: Number.NaN, radiusKm: 1 } }] as PublicFilter[];
     await expect(cms.public.list("post", { filter: near })).rejects.toBeInstanceOf(TypeError);
