@@ -88,7 +88,7 @@ export async function fetchText(
   fetchImpl: typeof fetch,
   url: string,
   init: { method: string; headers: Record<string, string>; body?: string; redirect?: "error"; cache?: "no-store" },
-  limits: { signals: Array<AbortSignal | undefined>; timeoutMs: number; read?: boolean },
+  limits: { signals: Array<AbortSignal | undefined>; timeoutMs: number; read?: boolean; redact?: readonly string[] },
 ): Promise<TextResponse> {
   const writes = !(limits.read ?? isRead(init.method));
   const unknownNote = writes ? " The outcome is unknown, the server may have applied the request." : "";
@@ -156,7 +156,9 @@ export async function fetchText(
       throw failure(0, "Network error: the auth endpoint redirected and the redirect was not followed.", "network");
     }
     // The reason comes from the fetch implementation, so it is scrubbed, bounded and kept to one line.
-    const reason = clip(scrubUrls(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim());
+    // A secret in it is replaced before the cut, so a cut inside the secret cannot leave part of it.
+    const raw = redactText(e instanceof Error ? e.message : String(e), limits.redact);
+    const reason = clip(scrubUrls(raw).replace(/\s+/g, " ").trim());
     throw failure(0, `Network error: ${reason}.${unknownNote}`, "network");
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -203,16 +205,29 @@ export function toError(res: TextResponse): BarakoError {
   return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
 }
 
+/** A secret shorter than this is not redacted. A real preview token never is: the server issues 43
+ *  characters (32 random bytes, base64url) or a signed token longer than that. A shorter one would
+ *  mangle every message that holds the same letters. */
+export const MIN_SECRET_LENGTH = 16;
+
+/** `text` with every one of `secrets` replaced by `***`, as given and as percent-encoded. Run it
+ *  before `clip`: a cut inside a secret leaves a prefix that no longer matches. */
+export function redactText(text: string, secrets: readonly string[] | undefined): string {
+  if (!secrets?.length) return text;
+  const forms = [...new Set(secrets.filter((s) => s.length >= MIN_SECRET_LENGTH).flatMap((s) => [s, encodeURIComponent(s)]))];
+  return forms.reduce((acc, f) => acc.split(f).join("***"), text);
+}
+
 /**
  * The same error with every one of `secrets` replaced by `***` in its message and in each string of
- * its body, as given and as percent-encoded. Anything that is not a BarakoError comes back as it
- * was. A secret that travels in the URL can come back in the text of a network error or in a body
- * that quotes the request.
+ * its body (see `redactText`). Anything that is not a BarakoError comes back as it was. A secret
+ * that travels in the URL can come back in the text of a network error or in a body that quotes the
+ * request. The text of an HTTP error is redacted before it is cut, in the transport, so this takes
+ * what is left, such as a secret inside a JSON body.
  */
 export function redactError(e: unknown, secrets: readonly string[]): unknown {
   if (!(e instanceof BarakoError)) return e;
-  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))];
-  const text = (t: string) => forms.reduce((acc, f) => acc.split(f).join("***"), t);
+  const text = (t: string) => redactText(t, secrets);
   const deep = (v: unknown): unknown =>
     typeof v === "string"
       ? text(v)

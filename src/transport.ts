@@ -1,6 +1,6 @@
 import { trimTrailingSlashes } from "./path";
 import type { Authenticator } from "./auth";
-import { callOpts, fetchText, invalidJson, isRead, redactError, resolveTimeout, toError, type CallOptions, type HttpLimits, type TextResponse } from "./http";
+import { callOpts, fetchText, invalidJson, isRead, redactError, redactText, resolveTimeout, toError, type CallOptions, type HttpLimits, type TextResponse } from "./http";
 
 /** One value in a query string. `undefined` leaves the parameter out. */
 type QueryValue = string | number | boolean | undefined;
@@ -28,7 +28,8 @@ export interface RequestOptions extends CallOptions {
    *  that can return unpublished content. */
   noStore?: boolean;
   /** Strings that must not appear in an error from this request, in the message or in a string
-   *  inside the body. Each is replaced by `***`, as sent and as percent-encoded. For a secret that
+   *  inside the body. Each is replaced by `***`, as sent and as percent-encoded, before the text is cut
+   *  to its limit. A string under 16 characters is left alone. For a secret that
    *  has to travel in the URL. A request with any also passes the plain http guard. */
   redact?: readonly string[];
 }
@@ -69,8 +70,12 @@ export class Transport {
       res = await this.send(opts); // retry once with the refreshed credential
     }
 
+    // The text of an error is redacted before it is cut to its limit, and not after: a cut inside
+    // a secret leaves a prefix that the redaction no longer finds.
+    const quoted = (text: string) => redactText(text, opts.redact);
+
     if (!res.ok) {
-      throw toError(res);
+      throw toError({ ...res, text: quoted(res.text) });
     }
 
     // 204 and empty bodies deserialize to undefined.
@@ -79,7 +84,7 @@ export class Transport {
     try {
       body = JSON.parse(res.text) as T;
     } catch {
-      throw invalidJson(res.status, res.text);
+      throw invalidJson(res.status, quoted(res.text));
     }
     return { body, headers: res.headers };
   }
@@ -124,6 +129,7 @@ export class Transport {
           read || opts.readDeadline ? this.limits.timeouts.readMs : this.limits.timeouts.writeMs,
         ),
         read,
+        redact: opts.redact,
       },
     );
     this.limits.onResponse?.(opts.path, res.headers);
