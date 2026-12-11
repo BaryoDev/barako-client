@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## barako 0.3.0
+
+The CLI, `@baryodev/barako`. The JSON output of `up` and of the withheld error is now stable on every path, and a test pins the shape of every command.
 
 - `barako up`: `notice` now sits in one place in the result, right after `bootstrapped` and before `urls`, whatever made the notice. Before, a notice from the start of `up` (`--latest`, stack files older than this release) was second, before `bootstrapped`, and a notice from the bootstrap was after it. The keys are the same and the result without a notice is unchanged. Key order inside a JSON object carries no meaning to a parser, so this only matters to a script that compares the text.
 
