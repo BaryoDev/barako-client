@@ -85,6 +85,10 @@ describe("an options object from plain JavaScript", () => {
       { sort: 5 },
       { sort: true },
       { sort: null },
+      { sort: ["Title"] },
+      { sort: [] },
+      { filter: [null] },
+      { filter: [undefined, null, "A"] },
       { include: null, filter: null },
     ];
     for (const extra of wrong) {
@@ -92,6 +96,17 @@ describe("an options object from plain JavaScript", () => {
       await cms.public.list("post", { page: 1, ...extra } as unknown as PublicListQuery);
       expect(url()).toBe(`${LIST}?page=1`);
     }
+  });
+});
+
+describe("a filter list with entries of the wrong kind", () => {
+  it("sends the entries that are filters and leaves a null out", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: [null, eq("A", "b"), undefined, eq("C", "d")] } as unknown as PublicListQuery);
+    expect(params(url())).toEqual([
+      ["filter[A][eq]", "b"],
+      ["filter[C][eq]", "d"],
+    ]);
   });
 });
 
@@ -299,17 +314,19 @@ describe("preview", () => {
     expect(calls.map((c) => c.init.cache)).toEqual(["no-store", "no-store"]);
   });
 
-  it("is no token when it is blank, and is sent as it is when it is not", async () => {
+  it("is no token when it is blank, and is sent without the white space around it when it is not", async () => {
     for (const blank of ["", " ", "  ", "\n", "\t \n"]) {
       const { cms, calls } = setup([{ body: post }]);
       await cms.public.bySlug("post", "hello", { preview: blank });
       expect(calls[0]!.url).toBe(`${LIST}/hello`);
       expect("cache" in calls[0]!.init).toBe(false);
     }
-    const { cms, calls } = setup([{ body: post }]);
-    await cms.public.bySlug("post", "hello", { preview: ` ${KEY} ` });
-    expect(calls[0]!.url).toBe(`${LIST}/hello?preview=%20${KEY}%20`);
-    expect(calls[0]!.init.cache).toBe("no-store");
+    for (const given of [` ${KEY} `, `${KEY}\n`, `\r\n${KEY}\t`]) {
+      const { cms, calls } = setup([{ body: post }]);
+      await cms.public.bySlug("post", "hello", { preview: given });
+      expect(calls[0]!.url).toBe(`${LIST}/hello?preview=${KEY}`);
+      expect(calls[0]!.init.cache).toBe("no-store");
+    }
   });
 
   const AT_MIN = "abcdefghijklmnopqrstuvwxyz0123456789".slice(0, MIN_PREVIEW_TOKEN_LENGTH);
@@ -323,6 +340,38 @@ describe("preview", () => {
     expect(e.message).toContain("too short");
     expect(`${e.message}\n${e.stack}`.includes(short)).toBe(false);
     expect(calls).toHaveLength(0);
+  });
+
+  it("is refused when it is under the minimum once trimmed, though the text as given is not", async () => {
+    const short = AT_MIN.slice(0, -1);
+    const given = `${short}\n`;
+    expect(given).toHaveLength(MIN_PREVIEW_TOKEN_LENGTH);
+    const { cms, calls } = setup([{ body: post }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: given }).catch((x) => x);
+    expect(e).toBeInstanceOf(TypeError);
+    expect(e.message).toContain("too short");
+    expect(e.message.includes(short)).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("is in neither form in the error for a trimmed token, and the trimmed one is the one sent", async () => {
+    const given = `${KEY}\n`;
+    const replies: Reply[] = [
+      { status: 401, body: { message: `bad ${KEY}`, details: [given] } },
+      { status: 500, text: `<p>${given}</p><p>?preview=${KEY}%0A</p>` },
+      { throws: () => new TypeError(`fetch failed for ${given}`) },
+    ];
+    for (const reply of replies) {
+      const { cms, calls } = setup([reply]);
+      const e = await cms.public.bySlug("post", "hello", { preview: given }).catch((x) => x);
+      expect(calls[0]!.url).toBe(`${LIST}/hello?preview=${KEY}`);
+      const whole = inspect(e, { showHidden: true, depth: 10 });
+      expect(whole.includes(KEY)).toBe(false);
+      expect(whole.includes(given)).toBe(false);
+    }
+    const { cms } = setup([{ status: 500, text: `<p>${given}</p>` }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: given }).catch((x) => x);
+    expect(e.body).toBe("<p>***</p>");
   });
 
   it("is sent when it is exactly the minimum, and is redacted in a 401, a 500 and a network error", async () => {

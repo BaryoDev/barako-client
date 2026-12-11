@@ -271,7 +271,7 @@ most 5 includes and 5 filters, one sort, and (from 4.6) a filter value of 256 ch
 exist from barakoCMS 4.0, and `has` from 4.6. A preview token is sent as the `preview` query parameter, the only
 place the server reads it, and a token the server does not accept returns the published entry or
 `null`. The token is refused over plain http to a host that is not loopback, like any credential.
-A token under 32 characters (the server issues 43 or more) is refused before any request.
+White space around the token is trimmed first, so a trailing newline from a file or an environment variable is harmless. A token under 32 characters once trimmed (the server issues 43 or more) is refused before any request.
 An option you leave out, an empty array and a blank token add nothing to the request.
 
 ### Errors
