@@ -31,6 +31,27 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # The ./service entry is there and resolves from a packed tarball, the main entry imports no Node
+      # built-in, and the package has no runtime dependency.
+      - name: Package exports
+        run: node scripts/check-package-exports.mjs
+      # A check that has only ever passed is not evidence that it can fail.
+      - name: The exports check fails on a broken package
+        run: |
+          set -uo pipefail
+          for broken in missing-cjs node-import node-types dependency; do
+            d=$(mktemp -d)
+            cp -R dist package.json "$d"/
+            case "$broken" in
+              missing-cjs) rm "$d/dist/service.cjs" ;;
+              node-import) { printf 'import "node:crypto";\n'; cat dist/index.js; } > "$d/dist/index.js.new" && mv "$d/dist/index.js.new" "$d/dist/index.js" ;;
+              node-types) { printf '/// <reference types="node" />\n'; cat dist/index.d.ts; } > "$d/dist/index.d.ts.new" && mv "$d/dist/index.d.ts.new" "$d/dist/index.d.ts" ;;
+              dependency) node -e 'const fs=require("fs");const f=process.argv[1]+"/package.json";const p=JSON.parse(fs.readFileSync(f));p.dependencies={left:"1.0.0"};fs.writeFileSync(f,JSON.stringify(p))' "$d" ;;
+            esac
+            if node scripts/check-package-exports.mjs "$d"; then
+              echo "::error::the exports check passed a package with a $broken fault"; exit 1
+            fi
+          done
       # Builds again and runs cli/test/*.int.test.ts. The live server suite skips without a server;
       # the MCP pipe test runs against the built CLI.
       - run: npm run test:int

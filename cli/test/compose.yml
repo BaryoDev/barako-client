@@ -39,6 +39,12 @@ services:
       Auth__RequireEmailVerification: "false"
       Auth__AcknowledgeUnverifiedRegistration: "true"
       Swagger__Enabled: "false"
+      # For cli/test/service-delivery.int.test.ts: a signed delivery over http to the receiver the test
+      # starts on the runner. Change the port here and in BARAKO_RECEIVER_PORT together.
+      Webhooks__AllowInsecureSignedUrls: "true"
+      Webhooks__AllowedHosts__0: "host.docker.internal:18934"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
