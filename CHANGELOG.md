@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New subpath `@baryodev/barako-client/service`, for a service that receives a delivery from a `Publish` or `Webhook` step. `verifyDelivery({ secret, headers, body })` checks `X-Barako-Timestamp` and `X-Barako-Signature` the way `docs/webhooks.md` ("Verifying a delivery") specifies and the `barakocms-service` template does: the timestamp is plain digits that fit a signed 64 bit integer and is within 300 seconds either way, the signed text is the header as sent, and the signature is compared exactly and in constant time over the raw body bytes. It returns `{ ok: true }` or `{ ok: false, reason }` and never carries the secret or the computed signature. A repeated header is refused. Also `parseMessage` and `tenantMatches` for the signed body, `SeenMessages` (an in-memory store with an injectable clock, the same rules as the template's), `computeSignature` and `signDelivery`, which makes the headers core sends for a body so a service can test its own handler. It uses `node:crypto`, so it is built from its own entry: `dist/service.js`, `dist/service.cjs` and `dist/service.d.ts`, with a new `./service` key in `exports`. The main entry is unchanged, imports nothing from Node, and there is still no runtime dependency. A new CI step checks all of that on the built package. The live suite has a new test that makes core send a signed delivery to a receiver on the runner and verifies it.
+
 ## barako 0.3.0
 
 The CLI, `@baryodev/barako`. The JSON output of `up` and of the withheld error is now stable on every path, and a test pins the shape of every command.

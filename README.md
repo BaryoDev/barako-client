@@ -391,6 +391,66 @@ In CI, run it before the build so a breaking API change fails there and not in p
 | `onContractMismatch` | Called once per surface when the API's contract is outside the supported range |
 | `resources` | Resource definitions to add to `cms.resources`. See Generic resources |
 
+### Receiving messages from a Publish step
+
+A service that receives a delivery from a `Publish` or `Webhook` step verifies it with
+`@baryodev/barako-client/service`. It uses `node:crypto`, so it is its own entry: the main entry
+imports nothing from Node, and a browser bundle that takes only the main entry never loads it. It
+needs `moduleResolution` of `node16`, `nodenext` or `bundler` for the types.
+
+Read the body as bytes before anything parses it. A body that went through a JSON parser and back is
+a different string and does not verify.
+
+```ts
+import { createServer } from "node:http";
+import { createClient } from "@baryodev/barako-client";
+import { parseMessage, SeenMessages, tenantMatches, verifyDelivery } from "@baryodev/barako-client/service";
+
+const cms = createClient({ baseUrl: process.env.BARAKO_URL!, apiKey: process.env.BARAKO_API_KEY });
+const seen = new SeenMessages({ retentionMs: 24 * 60 * 60 * 1000 });
+
+createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const body = Buffer.concat(chunks);
+
+  if (!verifyDelivery({ secret: process.env.BARAKO_WEBHOOK_SECRET!, headers: req.headers, body }).ok) return void res.writeHead(401).end();
+  const message = parseMessage(body);
+  if (!message) return void res.writeHead(422).end();
+  if (!tenantMatches(message, "default")) return void res.writeHead(403).end();
+
+  const begun = seen.tryBegin(message.messageId);
+  if (begun === "seen") return void res.writeHead(200).end(); // handled before: stop the retries
+  if (begun !== "started") return void res.writeHead(503).end(); // another copy is running: try again
+
+  try {
+    await cms.contents.create(
+      { contentType: "payResult", data: { EntryId: message.payload.entryId } },
+      { idempotencyKey: message.messageId }, // the id in the signed body, so a repeat makes no second entry
+    );
+    seen.complete(message.messageId);
+    res.writeHead(200).end();
+  } catch {
+    seen.abandon(message.messageId); // barakoCMS sends it again
+    res.writeHead(502).end();
+  }
+}).listen(8080);
+```
+
+`verifyDelivery` returns `{ ok: true }` or `{ ok: false, reason }`, where `reason` is
+`missing_header`, `repeated_header`, `bad_timestamp`, `outside_window` or `bad_signature`. It never
+returns or throws with the secret or the signature it computed. It follows `docs/webhooks.md`
+("Verifying a delivery"): the timestamp is plain digits that fit a signed 64 bit integer and is
+within 300 seconds of now either way (`toleranceSeconds` and `now` are options), the signed text is
+the header as sent, and the signature is compared exactly and in constant time. `headers` is a Node
+`req.headers` object or a fetch `Headers`, in any case. `parseMessage` returns `null` for a body that
+has no message id or tenant, or a payload with a value that is not text. `signDelivery` makes the
+headers core sends for a body, for a service's own tests.
+
+`SeenMessages` keeps ids in memory. A restart forgets every id, and a second instance does not share
+them, so use `Idempotency-Key` on the write back as the guard that survives both. Core's
+`docs/webhooks.md` ("Writing back with the message id") has the rules for that key.
+
 ## License
 
 [MIT](LICENSE)
