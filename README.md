@@ -408,13 +408,20 @@ import { parseMessage, SeenMessages, tenantMatches, verifyDelivery } from "@bary
 
 const cms = createClient({ baseUrl: process.env.BARAKO_URL!, apiKey: process.env.BARAKO_API_KEY });
 const seen = new SeenMessages({ retentionMs: 24 * 60 * 60 * 1000 });
+const secret = process.env.BARAKO_WEBHOOK_SECRET;
+if (!secret) throw new Error("Set BARAKO_WEBHOOK_SECRET."); // verifyDelivery throws a TypeError for an empty secret
 
 createServer(async (req, res) => {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    // The signature covers the whole body, so it is read whole. The cap is yours to set.
+    if ((size += (chunk as Buffer).length) > 64 * 1024) return void res.writeHead(413).end();
+    chunks.push(chunk as Buffer);
+  }
   const body = Buffer.concat(chunks);
 
-  if (!verifyDelivery({ secret: process.env.BARAKO_WEBHOOK_SECRET!, headers: req.headers, body }).ok) return void res.writeHead(401).end();
+  if (!verifyDelivery({ secret, headers: req.headers, body }).ok) return void res.writeHead(401).end();
   const message = parseMessage(body);
   if (!message) return void res.writeHead(422).end();
   if (!tenantMatches(message, "default")) return void res.writeHead(403).end();
@@ -443,7 +450,9 @@ returns or throws with the secret or the signature it computed. It follows `docs
 ("Verifying a delivery"): the timestamp is plain digits that fit a signed 64 bit integer and is
 within 300 seconds of now either way (`toleranceSeconds` and `now` are options), the signed text is
 the header as sent, and the signature is compared exactly and in constant time. `headers` is a Node
-`req.headers` object or a fetch `Headers`, in any case. `parseMessage` returns `null` for a body that
+`req.headers` object or a fetch `Headers`, in any case. A header repeated on the wire arrives joined
+with a comma and reads as `bad_signature`; `repeated_header` is for a headers object that holds
+two values. `parseMessage` returns `null` for a body that
 has no message id or tenant, or a payload with a value that is not text. `signDelivery` makes the
 headers core sends for a body, for a service's own tests.
 

@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { types } from "node:util";
 
 // The header names and the signed string of a delivery from barakoCMS. They match core's
 // WebhookSigning (barakoCMS/Features/Workflows/Actions/WebhookSigning.cs, the three header
@@ -15,13 +16,19 @@ export const DEFAULT_TOLERANCE_SECONDS = 300;
 
 const INT64_MAX = 9223372036854775807n;
 
-/** The bytes of a body: a `Uint8Array` (a Node `Buffer` is one) or an `ArrayBuffer`. */
-export type Bytes = Uint8Array | ArrayBuffer;
+/** The bytes of a body: a `Uint8Array` (a Node `Buffer` is one), an `ArrayBuffer` or a `SharedArrayBuffer`. */
+export type Bytes = Uint8Array | ArrayBuffer | SharedArrayBuffer;
 
+/**
+ * Read as bytes without `instanceof`, which is false for a body made in another realm (a `vm`
+ * context, as a test runner makes). A brand check and a tag check work across realms.
+ */
 export function asBytes(body: Bytes): Uint8Array {
-  if (body instanceof Uint8Array) return body;
-  if (body instanceof ArrayBuffer) return new Uint8Array(body);
-  throw new TypeError("The body must be bytes (a Uint8Array or an ArrayBuffer), read before it is parsed.");
+  if (ArrayBuffer.isView(body) && Object.prototype.toString.call(body) === "[object Uint8Array]") {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (types.isAnyArrayBuffer(body)) return new Uint8Array(body);
+  throw new TypeError("The body must be bytes (a Uint8Array, an ArrayBuffer or a SharedArrayBuffer), read before it is parsed.");
 }
 
 export function requireSecret(secret: unknown): string {
@@ -71,8 +78,9 @@ export interface SignDeliveryInput {
   messageType?: string;
 }
 
-// Core sends the routing headers only when the value is printable ASCII.
-const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+// Core sends the routing headers only when every character is printable ASCII with no space, which
+// an empty value also is. The delivery id gets the same rule, so a line break cannot reach a header.
+const PRINTABLE_ASCII = /^[\x21-\x7e]*$/;
 
 /**
  * The headers core would send for a body, for a service's own tests: sign what you are about to post
@@ -84,7 +92,7 @@ export function signDelivery(input: SignDeliveryInput): Record<string, string> {
     [TIMESTAMP_HEADER]: timestampText(timestamp),
     [SIGNATURE_HEADER]: computeSignature(input.secret, timestamp, input.body),
   };
-  if (input.deliveryId !== undefined) headers[DELIVERY_HEADER] = input.deliveryId;
+  if (input.deliveryId !== undefined && PRINTABLE_ASCII.test(input.deliveryId)) headers[DELIVERY_HEADER] = input.deliveryId;
   const routing: Array<[string, string | undefined]> = [
     [TENANT_HEADER, input.tenant],
     [TOPIC_HEADER, input.topic],

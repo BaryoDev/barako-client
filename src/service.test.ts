@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 // The constant-time compare is checked by watching the call, because a timing difference cannot be
@@ -180,12 +181,13 @@ describe("verifyDelivery", () => {
     expect(
       verify({ [TIMESTAMP_HEADER]: "1700000000", [SIGNATURE_HEADER]: VECTOR, "x-barako-signature": VECTOR }),
     ).toEqual({ ok: false, reason: "repeated_header" });
-    // A fetch Headers object joins repeats with a comma, which is not a signature.
+    // A fetch Headers object, and Node for a header it does not special case, join repeats with a
+    // comma. A repeat on the wire is therefore read as one value that is not a signature.
     const joined = new Headers();
     joined.append(TIMESTAMP_HEADER, "1700000000");
     joined.append(SIGNATURE_HEADER, VECTOR);
     joined.append(SIGNATURE_HEADER, VECTOR);
-    expect(verify(joined).ok).toBe(false);
+    expect(verify(joined)).toEqual({ ok: false, reason: "bad_signature" });
     // One value in an array is the value.
     expect(verify({ [TIMESTAMP_HEADER]: ["1700000000"], [SIGNATURE_HEADER]: [VECTOR] })).toEqual({ ok: true });
   });
@@ -197,6 +199,10 @@ describe("verifyDelivery", () => {
     const fetched = new Headers({ "x-barako-timestamp": "1700000000", "X-Barako-Signature": VECTOR });
     expect(verify(fetched)).toEqual({ ok: true });
     expect(verify(new Headers())).toEqual({ ok: false, reason: "missing_header" });
+    expect(verify(new Headers({ "x-barako-timestamp": "1700000000", "x-barako-signature": "" }))).toEqual({
+      ok: false,
+      reason: "missing_header",
+    });
   });
 
   it("compares the signature in constant time, and refuses a different length without comparing", () => {
@@ -267,6 +273,50 @@ describe("verifyDelivery", () => {
     }
   });
 
+  it("a time or a window that is not a number is a coding error", () => {
+    const headers = headersFor("1700000000", VECTOR);
+
+    for (const now of [Number.NaN, Number.POSITIVE_INFINITY, "1700000000" as unknown as number]) {
+      expect(() => verifyDelivery({ secret: TEST_VALUE, headers, body: VECTOR_BODY, now })).toThrow(TypeError);
+    }
+    for (const toleranceSeconds of [Number.NaN, -1, "300" as unknown as number]) {
+      expect(() => verifyDelivery({ secret: TEST_VALUE, headers, body: VECTOR_BODY, now: NOW, toleranceSeconds })).toThrow(TypeError);
+    }
+  });
+
+  it("a body from another realm is bytes", () => {
+    // A vm context makes its own Uint8Array, ArrayBuffer and SharedArrayBuffer, as a test runner does,
+    // and instanceof is false for all three.
+    const values = Array.from(VECTOR_BODY);
+    const bodies: unknown[] = [
+      runInNewContext("new Uint8Array(values)", { values }),
+      runInNewContext("new Uint8Array(values).buffer", { values }),
+      runInNewContext("const shared = new SharedArrayBuffer(values.length); new Uint8Array(shared).set(values); shared", { values }),
+    ];
+
+    for (const body of bodies) {
+      expect(body instanceof Uint8Array || body instanceof ArrayBuffer).toBe(false);
+      expect(verifyDelivery({ secret: TEST_VALUE, headers: headersFor("1700000000", VECTOR), body: body as Uint8Array, now: NOW })).toEqual({ ok: true });
+      expect(computeSignature(TEST_VALUE, 1_700_000_000, body as Uint8Array)).toBe(VECTOR);
+    }
+  });
+
+  it("a body from another realm that is not bytes is a plain TypeError without the secret", () => {
+    const notBytes: unknown[] = [runInNewContext("[123, 125]"), runInNewContext("new Uint16Array(2)"), runInNewContext("({ length: 2 })"), null, undefined, 7];
+
+    for (const body of notBytes) {
+      let message = "";
+      try {
+        verifyDelivery({ secret: TEST_VALUE, headers: headersFor("1700000000", VECTOR), body: body as Uint8Array, now: NOW });
+      } catch (error) {
+        expect(error).toBeInstanceOf(TypeError);
+        message = (error as Error).message;
+      }
+      expect(message).not.toBe("");
+      expect(message).not.toContain(TEST_VALUE);
+    }
+  });
+
   it("an empty secret or a body that is not bytes is a coding error, not a refusal", () => {
     expect(() => verifyDelivery({ secret: "", headers: headersFor("1700000000", VECTOR), body: VECTOR_BODY, now: NOW })).toThrow(TypeError);
     expect(() =>
@@ -299,9 +349,25 @@ describe("signDelivery", () => {
   });
 
   it("leaves out a routing header whose value is not printable ASCII, as core does", () => {
+    // Core's test is "every character is above the space and at most ~", which an empty value passes,
+    // so an empty message type is sent as an empty header.
     const headers = signDelivery({ secret: TEST_VALUE, body: VECTOR_BODY, now: NOW, tenant: "café", topic: "a b", messageType: "" });
 
+    expect(Object.keys(headers).sort()).toEqual([MESSAGE_TYPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER]);
+    expect(headers[MESSAGE_TYPE_HEADER]).toBe("");
+  });
+
+  it("leaves out a delivery id that holds a line break", () => {
+    const headers = signDelivery({ secret: TEST_VALUE, body: VECTOR_BODY, now: NOW, deliveryId: "a\r\nX-Other: 1" });
+
     expect(Object.keys(headers).sort()).toEqual([SIGNATURE_HEADER, TIMESTAMP_HEADER]);
+  });
+
+  it("signs a bigint timestamp as its digits, and refuses one that is negative or over the long limit", () => {
+    expect(computeSignature(TEST_VALUE, 1_700_000_000n, VECTOR_BODY)).toBe(VECTOR);
+    expect(computeSignature(TEST_VALUE, 9223372036854775807n, VECTOR_BODY)).toBe(computeSignature(TEST_VALUE, "9223372036854775807", VECTOR_BODY));
+    expect(() => computeSignature(TEST_VALUE, -1n, VECTOR_BODY)).toThrow(RangeError);
+    expect(() => computeSignature(TEST_VALUE, 9223372036854775808n, VECTOR_BODY)).toThrow(RangeError);
   });
 
   it("refuses a timestamp that is not a whole, non-negative number of seconds", () => {

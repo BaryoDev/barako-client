@@ -3,8 +3,9 @@
 //
 //   - dist/service.js, dist/service.cjs and dist/service.d.ts exist
 //   - a packed tarball resolves "@baryodev/barako-client/service" by import and by require
-//   - the main entry (dist/index.js and dist/index.cjs) imports no Node built-in, so a browser or edge
-//     bundle that takes only the main entry never meets node:crypto
+//   - the main entry (dist/index.js, dist/index.cjs and the two declaration files) imports no Node
+//     built-in and refers to no Node types, so a browser or edge bundle that takes only the main entry
+//     never meets node:crypto
 //   - package.json has no runtime dependencies
 //
 // Usage: node scripts/check-package-exports.mjs [root]   (root defaults to the current directory)
@@ -46,14 +47,18 @@ function specifiers(text) {
 }
 
 const builtins = new Set(builtinModules.flatMap((name) => [name, name.replace(/^node:/, "")]));
-for (const file of ["dist/index.js", "dist/index.cjs"]) {
+for (const file of ["dist/index.js", "dist/index.cjs", "dist/index.d.ts", "dist/index.d.cts"]) {
   const path = join(root, file);
   if (!existsSync(path)) {
     fail(`${file} is missing`);
     continue;
   }
-  for (const spec of specifiers(readFileSync(path, "utf8"))) {
+  const text = readFileSync(path, "utf8");
+  for (const spec of specifiers(text)) {
     if (spec.startsWith("node:") || builtins.has(spec.split("/")[0])) fail(`${file} loads the Node built-in "${spec}"`);
+  }
+  for (const match of text.matchAll(/\/\/\/\s*<reference\s+types\s*=\s*["']([^"']+)["']/g)) {
+    if (match[1] === "node" || match[1].startsWith("node/") || match[1] === "@types/node") fail(`${file} refers to the Node types`);
   }
 }
 

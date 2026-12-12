@@ -31,6 +31,10 @@ function optionalText(value: unknown): string | null {
  * The message in a verified body, or null when the body is not a message this helper understands:
  * not JSON, no id or a zero id, no type, no tenant, or a payload that is not an object of text
  * values. Verify the signature first, and parse the same bytes.
+ *
+ * Compared with the template's parser it is stricter on names (only the camelCase names core writes,
+ * not any case) and on a payload value that is null, and looser on `createdAt`, which only has to be
+ * text.
  */
 export function parseMessage(body: Bytes): ServiceMessage | null {
   let json: unknown;
