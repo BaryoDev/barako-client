@@ -1,11 +1,16 @@
 import { trimTrailingSlashes } from "./path";
 import type { Authenticator } from "./auth";
-import { callOpts, fetchText, invalidJson, isRead, resolveTimeout, toError, type CallOptions, type HttpLimits, type TextResponse } from "./http";
+import { callOpts, fetchText, invalidJson, isRead, redactError, redactText, resolveTimeout, toError, type CallOptions, type HttpLimits, type TextResponse } from "./http";
+
+/** One value in a query string. `undefined` leaves the parameter out. */
+type QueryValue = string | number | boolean | undefined;
 
 export interface RequestOptions extends CallOptions {
   method: string;
   path: string;
-  query?: Record<string, string | number | boolean | undefined>;
+  /** A record sends one parameter per key. A list of pairs sends them in order and may repeat a key,
+   *  which a record cannot. Keys and values are percent-encoded. `undefined` leaves a parameter out. */
+  query?: Record<string, QueryValue> | ReadonlyArray<readonly [string, QueryValue]>;
   body?: unknown;
   /** Extra headers for this request (e.g. X-Tenant on login). */
   headers?: Record<string, string>;
@@ -19,6 +24,13 @@ export interface RequestOptions extends CallOptions {
   readDeadline?: boolean;
   /** The body carries a credential (a login or a refresh). Checked against the plain http guard. */
   credentialed?: boolean;
+  /** Ask fetch not to use or fill an HTTP cache for this request (`cache: "no-store"`). For a read
+   *  that can return unpublished content. */
+  noStore?: boolean;
+  /** Strings that must not appear in an error from this request, in the message or in a string
+   *  inside the body. Each is replaced by `***`, as sent and as percent-encoded, before the text is cut
+   *  to its limit. For a secret that has to travel in the URL. A request with any also passes the plain http guard. */
+  redact?: readonly string[];
 }
 
 /** The HTTP layer: builds requests, attaches auth + tenant headers, retries once after a recovered
@@ -42,14 +54,27 @@ export class Transport {
 
   /** Same as request, but also returns the response headers (for ETag and the like). */
   async requestWithHeaders<T>(opts: RequestOptions): Promise<{ body: T; headers: Headers }> {
+    if (!opts.redact?.length) return this.exchange<T>(opts);
+    try {
+      return await this.exchange<T>(opts);
+    } catch (e) {
+      throw redactError(e, opts.redact);
+    }
+  }
+
+  private async exchange<T>(opts: RequestOptions): Promise<{ body: T; headers: Headers }> {
     let res = await this.send(opts);
 
     if (res.status === 401 && !opts.noRetry && (await this.auth.recover(callOpts(opts)))) {
       res = await this.send(opts); // retry once with the refreshed credential
     }
 
+    // The text of an error is redacted before it is cut to its limit, and not after: a cut inside
+    // a secret leaves a prefix that the redaction no longer finds.
+    const quoted = (text: string) => redactText(text, opts.redact);
+
     if (!res.ok) {
-      throw toError(res);
+      throw toError({ ...res, text: quoted(res.text) });
     }
 
     // 204 and empty bodies deserialize to undefined.
@@ -58,7 +83,7 @@ export class Transport {
     try {
       body = JSON.parse(res.text) as T;
     } catch {
-      throw invalidJson(res.status, res.text);
+      throw invalidJson(res.status, quoted(res.text));
     }
     return { body, headers: res.headers };
   }
@@ -73,8 +98,9 @@ export class Transport {
     if (tenant) headers["X-Tenant"] = tenant;
     // Per-request headers win (e.g. X-Tenant on login before a token exists).
     Object.assign(headers, opts.headers);
-    // Anything that carries a credential passes the plain http guard first, so no path skips it.
-    if (opts.credentialed || Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) {
+    // Anything that carries a credential passes the plain http guard first, so no path skips it. A
+    // request with a secret to redact carries one in its URL.
+    if (opts.credentialed || opts.redact?.length || Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) {
       this.guard();
     }
 
@@ -88,7 +114,13 @@ export class Transport {
     const res = await fetchText(
       this.fetchImpl,
       url,
-      { method: opts.method, headers, body, ...(opts.credentialed ? { redirect: "error" as const } : {}) },
+      {
+        method: opts.method,
+        headers,
+        body,
+        ...(opts.credentialed ? { redirect: "error" as const } : {}),
+        ...(opts.noStore ? { cache: "no-store" as const } : {}),
+      },
       {
         signals: [this.limits.signal, opts.signal],
         timeoutMs: resolveTimeout(
@@ -96,6 +128,7 @@ export class Transport {
           read || opts.readDeadline ? this.limits.timeouts.readMs : this.limits.timeouts.writeMs,
         ),
         read,
+        redact: opts.redact,
       },
     );
     this.limits.onResponse?.(opts.path, res.headers);
@@ -105,7 +138,10 @@ export class Transport {
 
 function queryString(query?: RequestOptions["query"]): string {
   if (!query) return "";
-  const parts = Object.entries(query)
+  const entries: ReadonlyArray<readonly [string, QueryValue]> = Array.isArray(query)
+    ? (query as ReadonlyArray<readonly [string, QueryValue]>)
+    : Object.entries(query as Record<string, QueryValue>);
+  const parts = entries
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join("&")}` : "";
