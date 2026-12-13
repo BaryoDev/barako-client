@@ -87,8 +87,8 @@ export function resolveTimeout(perCall: number | undefined, fallback: number): n
 export async function fetchText(
   fetchImpl: typeof fetch,
   url: string,
-  init: { method: string; headers: Record<string, string>; body?: string; redirect?: "error" },
-  limits: { signals: Array<AbortSignal | undefined>; timeoutMs: number; read?: boolean },
+  init: { method: string; headers: Record<string, string>; body?: string; redirect?: "error"; cache?: "no-store" },
+  limits: { signals: Array<AbortSignal | undefined>; timeoutMs: number; read?: boolean; redact?: readonly string[] },
 ): Promise<TextResponse> {
   const writes = !(limits.read ?? isRead(init.method));
   const unknownNote = writes ? " The outcome is unknown, the server may have applied the request." : "";
@@ -156,7 +156,9 @@ export async function fetchText(
       throw failure(0, "Network error: the auth endpoint redirected and the redirect was not followed.", "network");
     }
     // The reason comes from the fetch implementation, so it is scrubbed, bounded and kept to one line.
-    const reason = clip(scrubUrls(e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim());
+    // A secret in it is replaced before the cut, so a cut inside the secret cannot leave part of it.
+    const raw = redactText(e instanceof Error ? e.message : String(e), limits.redact);
+    const reason = clip(scrubUrls(raw).replace(/\s+/g, " ").trim());
     throw failure(0, `Network error: ${reason}.${unknownNote}`, "network");
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -185,8 +187,10 @@ export function invalidJson(status: number, text: string): BarakoError {
   });
 }
 
-/** The error for a non-2xx response. A JSON body stays as parsed; other text is clipped. */
-export function toError(res: TextResponse): BarakoError {
+/** The error for a non-2xx response. A JSON body stays as parsed (a caller with secrets passes the
+ *  error to `redactError`, which reads the parsed body, so a secret written with an escape is found);
+ *  other text has `redact` replaced and is then clipped. */
+export function toError(res: TextResponse, redact?: readonly string[]): BarakoError {
   let body: unknown;
   let message = `${res.status} ${res.statusText}`;
   if (res.text) {
@@ -195,12 +199,66 @@ export function toError(res: TextResponse): BarakoError {
       const m = (body as { message?: unknown })?.message;
       if (typeof m === "string" && m) message = m;
     } catch {
-      body = clip(res.text);
+      body = clip(redactText(res.text, redact));
       message = body as string;
     }
   }
   const stepUp = res.headers.get("X-Step-Up-Required")?.trim().toLowerCase() === "true";
   return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
+}
+
+/** `text` with every one of `secrets` replaced by `***`, as given, as percent-encoded and as a URL writes it (an apostrophe is `%27`). An empty
+ *  string is skipped, any other is replaced whatever its length. Run it before `clip`: a cut inside a
+ *  secret leaves a prefix that no longer matches. */
+export function redactText(text: string, secrets: readonly string[] | undefined): string {
+  if (!secrets?.length) return text;
+  // The longest form first, so a secret that holds another (a token and the same with a newline) is
+  // replaced whole.
+  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s), encodeURIComponent(s).replace(/'/g, "%27")]))].sort(
+    (a, b) => b.length - a.length,
+  );
+  return forms.reduce((acc, f) => acc.split(f).join("***"), text);
+}
+
+/**
+ * The same error with every one of `secrets` replaced by `***` in its message and in each string of
+ * its body (see `redactText`). Anything that is not a BarakoError comes back as it was. A secret
+ * that travels in the URL can come back in the text of a network error or in a body that quotes the
+ * request. The text of an HTTP error is redacted before it is cut, in the transport, so this takes
+ * what is left, such as a secret inside a JSON body.
+ */
+export function redactError(e: unknown, secrets: readonly string[]): unknown {
+  if (!(e instanceof BarakoError)) return e;
+  const text = (t: string) => redactText(t, secrets);
+  // Walks the body with its own stack, so a body nested deeper than the call stack still comes
+  // back redacted and the error keeps its status. A key is redacted as well as a value.
+  const deep = (root: unknown): unknown => {
+    if (typeof root === "string") return text(root);
+    if (root === null || typeof root !== "object") return root;
+    const make = (v: object) => (Array.isArray(v) ? [] : {});
+    const out = make(root);
+    const stack: Array<[object, object]> = [[root, out]];
+    while (stack.length) {
+      const [from, to] = stack.pop()!;
+      const list = Array.isArray(from);
+      for (const [k, x] of Object.entries(from)) {
+        let value: unknown = x;
+        if (typeof x === "string") value = text(x);
+        else if (x !== null && typeof x === "object") {
+          value = make(x);
+          stack.push([x, value as object]);
+        }
+        // defineProperty, so a key such as "__proto__" stays an own property
+        Object.defineProperty(to, list ? k : text(k), { value, writable: true, enumerable: true, configurable: true });
+      }
+    }
+    return out;
+  };
+  return new BarakoError(e.status, text(e.message), deep(e.body), {
+    ...(e.code ? { code: e.code } : {}),
+    outcomeUnknown: e.outcomeUnknown,
+    stepUpRequired: e.stepUpRequired,
+  });
 }
 
 /**

@@ -121,8 +121,8 @@ await cms.blocks.schema();
 await cms.pages.tree();
 
 // public delivery: anonymous, published-only, for a website frontend
-await cms.public.list("post", { page?, pageSize? }); // paged published entries
-await cms.public.bySlug("post", "my-slug");           // one entry, or null
+await cms.public.list("post", { page?, pageSize?, include?, filter?, sort? }); // paged published entries
+await cms.public.bySlug("post", "my-slug", { preview? }); // one entry, or null
 await cms.public.menu("main");                         // a nav menu, or null
 cms.public.fileUrl(fileId);                            // a public file URL for <img src>
 ```
@@ -249,6 +249,30 @@ const posts = await cms.public.list("post");
 const post = await cms.public.bySlug("post", params.slug); // null: render a 404
 const nav = await cms.public.menu("main");
 ```
+
+`public.list` also takes `include`, `filter` and `sort`, and `public.bySlug` takes a preview token:
+
+```ts
+// Authors resolved in the same request, one author's posts, newest first.
+const posts = await cms.public.list("post", {
+  include: ["Author", "Category"],
+  filter: [{ field: "Author", op: "eq", value: authorId }, { field: "Rating", op: "gte", value: 4 }],
+  sort: { field: "publishedAt", direction: "desc" }, // or "-publishedAt"
+});
+
+// A draft, with a token from POST /api/preview. Never cached, and the token is left out of errors.
+const p = searchParams.preview; // string | string[] | undefined in a Next.js page
+const draft = await cms.public.bySlug("post", params.slug, { preview: typeof p === "string" ? p : undefined });
+```
+
+The operators are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `has` and `near`. The server allows at
+most 5 includes and 5 filters, one sort, and (from 4.6) a filter value of 256 characters, and answers
+400 past them or for a field the content type does not mark Public. `include`, `filter` and `sort`
+exist from barakoCMS 4.0, and `has` from 4.6. A preview token is sent as the `preview` query parameter, the only
+place the server reads it, and a token the server does not accept returns the published entry or
+`null`. The token is refused over plain http to a host that is not loopback, like any credential.
+White space around the token is trimmed first, so a trailing newline from a file or an environment variable is harmless. A token under 32 characters once trimmed (the server issues 43 or more) is refused before any request.
+An option you leave out, an empty array and a blank token add nothing to the request.
 
 ### Errors
 
