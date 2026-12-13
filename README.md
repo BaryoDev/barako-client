@@ -414,10 +414,16 @@ if (!secret) throw new Error("Set BARAKO_WEBHOOK_SECRET."); // verifyDelivery th
 createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of req) {
-    // The signature covers the whole body, so it is read whole. The cap is yours to set.
-    if ((size += (chunk as Buffer).length) > 64 * 1024) return void res.writeHead(413).end();
-    chunks.push(chunk as Buffer);
+  try {
+    for await (const chunk of req) {
+      // The signature covers the whole body, so it is read whole. The cap is yours to set.
+      if ((size += (chunk as Buffer).length) > 64 * 1024) return void res.writeHead(413).end();
+      chunks.push(chunk as Buffer);
+    }
+  } catch {
+    // The sender dropped the connection before the body was complete. Without this catch the
+    // rejection ends the process.
+    return void res.destroy();
   }
   const body = Buffer.concat(chunks);
 
