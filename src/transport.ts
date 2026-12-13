@@ -70,11 +70,12 @@ export class Transport {
     }
 
     // The text of an error is redacted before it is cut to its limit, and not after: a cut inside
-    // a secret leaves a prefix that the redaction no longer finds.
+    // a secret leaves a prefix that the redaction no longer finds. A JSON error is parsed first and
+    // redacted as parsed (see `requestWithHeaders`), so a replacement cannot make it invalid JSON.
     const quoted = (text: string) => redactText(text, opts.redact);
 
     if (!res.ok) {
-      throw toError({ ...res, text: quoted(res.text) });
+      throw toError(res, opts.redact);
     }
 
     // 204 and empty bodies deserialize to undefined.
@@ -118,7 +119,8 @@ export class Transport {
         method: opts.method,
         headers,
         body,
-        ...(opts.credentialed ? { redirect: "error" as const } : {}),
+        // A request with a secret in its URL must not follow a redirect that could carry it elsewhere.
+        ...(opts.credentialed || opts.redact?.length ? { redirect: "error" as const } : {}),
         ...(opts.noStore ? { cache: "no-store" as const } : {}),
       },
       {

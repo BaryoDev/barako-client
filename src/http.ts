@@ -187,8 +187,10 @@ export function invalidJson(status: number, text: string): BarakoError {
   });
 }
 
-/** The error for a non-2xx response. A JSON body stays as parsed; other text is clipped. */
-export function toError(res: TextResponse): BarakoError {
+/** The error for a non-2xx response. A JSON body stays as parsed (a caller with secrets passes the
+ *  error to `redactError`, which reads the parsed body, so a secret written with an escape is found);
+ *  other text has `redact` replaced and is then clipped. */
+export function toError(res: TextResponse, redact?: readonly string[]): BarakoError {
   let body: unknown;
   let message = `${res.status} ${res.statusText}`;
   if (res.text) {
@@ -197,7 +199,7 @@ export function toError(res: TextResponse): BarakoError {
       const m = (body as { message?: unknown })?.message;
       if (typeof m === "string" && m) message = m;
     } catch {
-      body = clip(res.text);
+      body = clip(redactText(res.text, redact));
       message = body as string;
     }
   }
@@ -205,14 +207,14 @@ export function toError(res: TextResponse): BarakoError {
   return new BarakoError(res.status, message, body, stepUp ? { stepUpRequired: true } : undefined);
 }
 
-/** `text` with every one of `secrets` replaced by `***`, as given and as percent-encoded. An empty
+/** `text` with every one of `secrets` replaced by `***`, as given, as percent-encoded and as a URL writes it (an apostrophe is `%27`). An empty
  *  string is skipped, any other is replaced whatever its length. Run it before `clip`: a cut inside a
  *  secret leaves a prefix that no longer matches. */
 export function redactText(text: string, secrets: readonly string[] | undefined): string {
   if (!secrets?.length) return text;
   // The longest form first, so a secret that holds another (a token and the same with a newline) is
   // replaced whole.
-  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s)]))].sort(
+  const forms = [...new Set(secrets.filter((s) => s !== "").flatMap((s) => [s, encodeURIComponent(s), encodeURIComponent(s).replace(/'/g, "%27")]))].sort(
     (a, b) => b.length - a.length,
   );
   return forms.reduce((acc, f) => acc.split(f).join("***"), text);
@@ -228,14 +230,30 @@ export function redactText(text: string, secrets: readonly string[] | undefined)
 export function redactError(e: unknown, secrets: readonly string[]): unknown {
   if (!(e instanceof BarakoError)) return e;
   const text = (t: string) => redactText(t, secrets);
-  const deep = (v: unknown): unknown =>
-    typeof v === "string"
-      ? text(v)
-      : Array.isArray(v)
-        ? v.map(deep)
-        : v !== null && typeof v === "object"
-          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]))
-          : v;
+  // Walks the body with its own stack, so a body nested deeper than the call stack still comes
+  // back redacted and the error keeps its status. A key is redacted as well as a value.
+  const deep = (root: unknown): unknown => {
+    if (typeof root === "string") return text(root);
+    if (root === null || typeof root !== "object") return root;
+    const make = (v: object) => (Array.isArray(v) ? [] : {});
+    const out = make(root);
+    const stack: Array<[object, object]> = [[root, out]];
+    while (stack.length) {
+      const [from, to] = stack.pop()!;
+      const list = Array.isArray(from);
+      for (const [k, x] of Object.entries(from)) {
+        let value: unknown = x;
+        if (typeof x === "string") value = text(x);
+        else if (x !== null && typeof x === "object") {
+          value = make(x);
+          stack.push([x, value as object]);
+        }
+        // defineProperty, so a key such as "__proto__" stays an own property
+        Object.defineProperty(to, list ? k : text(k), { value, writable: true, enumerable: true, configurable: true });
+      }
+    }
+    return out;
+  };
   return new BarakoError(e.status, text(e.message), deep(e.body), {
     ...(e.code ? { code: e.code } : {}),
     outcomeUnknown: e.outcomeUnknown,

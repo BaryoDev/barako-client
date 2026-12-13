@@ -151,9 +151,9 @@ function includePair(names: unknown): Pair[] {
   return [["include", names.join(",")]];
 }
 
-const isEntry = (f: unknown): boolean => f !== null && typeof f === "object";
+const isEntry = (f: unknown): boolean => f !== null && typeof f === "object" && !Array.isArray(f);
 
-/** A list of filters, with an entry that is not an object (a `null`) left out like any other wrong kind. */
+/** A list of filters, with an entry that is not an object (a `null` or an array) left out like any other wrong kind. */
 function filterPairs(filters: unknown): Pair[] {
   return Array.isArray(filters) ? (filters as PublicFilter[]).filter(isEntry).map(filterPair) : [];
 }

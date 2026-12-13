@@ -109,6 +109,12 @@ describe("a filter list with entries of the wrong kind", () => {
       ["filter[C][eq]", "d"],
     ]);
   });
+
+  it("leaves an array out like a null, and still sends the request", async () => {
+    const { cms, url } = setup();
+    await cms.public.list("post", { filter: [[], eq("A", "b"), [eq("C", "d")]] } as unknown as PublicListQuery);
+    expect(params(url())).toEqual([["filter[A][eq]", "b"]]);
+  });
 });
 
 describe("include", () => {
@@ -645,6 +651,68 @@ describe("a secret in a text that is cut", () => {
     expect(plain.stepUpRequired).toBeUndefined();
     const other = new Error(`x ${SHARE}`);
     expect(redactError(other, [SHARE])).toBe(other);
+  });
+});
+
+describe("an error that carries a preview token", () => {
+  const key = (e: unknown) => inspect(e, { showHidden: true, depth: 10 });
+
+  it("is replaced in the form a URL writes an apostrophe", async () => {
+    const secret = "pv.it's-a-token-0123456789-abcdefghij";
+    expect(redactText("GET https://x.test/a?preview=pv.it%27s-a-token", ["pv.it's-a-token"])).toBe("GET https://x.test/a?preview=***");
+    // An adapter that reports the URL as the URL parser writes it.
+    const { cms } = setup([{ throws: (url) => new TypeError(`fetch failed for ${new URL(url).href}`) }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: secret }).catch((x) => x);
+    expect(e.code).toBe("network");
+    expect(key(e)).not.toContain("%27s-a-token");
+    expect(key(e)).not.toContain("it's-a-token");
+  });
+
+  it("keeps its status when the JSON body is nested deeper than the call stack", async () => {
+    const n = 50_000;
+    const text = "[".repeat(n) + JSON.stringify(`seen ${KEY}`) + "]".repeat(n);
+    const gone = setup([{ status: 404, text }]);
+    expect(await gone.cms.public.bySlug("post", "hello", { preview: KEY })).toBeNull();
+    const failed = setup([{ status: 500, text }]);
+    const e = await failed.cms.public.bySlug("post", "hello", { preview: KEY }).catch((x) => x);
+    expect(e).toBeInstanceOf(BarakoError);
+    expect(e.status).toBe(500);
+    let v = e.body;
+    let depth = 0;
+    while (Array.isArray(v)) {
+      v = v[0];
+      depth++;
+    }
+    expect(depth).toBe(n);
+    expect(v).toBe("seen ***");
+  });
+
+  it("is removed from a key of the JSON body, even one written with an escape", async () => {
+    const escaped = `\\u${KEY.charCodeAt(0).toString(16).padStart(4, "0")}${KEY.slice(1)}`;
+    const { cms } = setup([{ status: 400, text: `{"${escaped}":1,"${KEY}":2,"ok":3}` }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: KEY }).catch((x) => x);
+    expect(e.status).toBe(400);
+    expect(Object.keys(e.body)).toEqual(["***", "ok"]);
+    expect(key(e)).not.toContain(KEY.slice(1));
+  });
+
+  it("stays structured when the token is written as a number in a JSON body", async () => {
+    const digits = "1234567890".repeat(4);
+    const { cms } = setup([{ status: 400, text: `{"message":"bad preview","id":${digits}}` }]);
+    const e = await cms.public.bySlug("post", "hello", { preview: digits }).catch((x) => x);
+    expect(e.status).toBe(400);
+    expect(e.message).toBe("bad preview");
+    expect(e.body.message).toBe("bad preview");
+  });
+
+  it("is sent without following a redirect, and a read with no token is not", async () => {
+    const withToken = setup();
+    await withToken.cms.public.bySlug("post", "hello", { preview: KEY });
+    expect(withToken.calls[0]!.init.redirect).toBe("error");
+    const plain = setup();
+    await plain.cms.public.bySlug("post", "hello");
+    await plain.cms.public.list("post", { page: 1 });
+    expect(plain.calls.map((c) => c.init.redirect === undefined || c.init.redirect === "follow")).toEqual([true, true]);
   });
 });
 
