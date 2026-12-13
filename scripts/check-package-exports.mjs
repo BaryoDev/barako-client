@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Checks the published shape of @baryodev/barako-client after `npm run build`:
 //
-//   - dist/service.js, dist/service.cjs and dist/service.d.ts exist
+//   - dist/service.js, dist/service.cjs, dist/service.d.ts and dist/service.d.cts exist, and the
+//     "./service" export gives each of import and require its own declaration file
 //   - a packed tarball resolves "@baryodev/barako-client/service" by import and by require
 //   - the main entry (dist/index.js, dist/index.cjs and the two declaration files) imports no Node
 //     built-in and refers to no Node types, so a browser or edge bundle that takes only the main entry
@@ -23,9 +24,14 @@ const fail = (message) => failures.push(message);
 const pkgPath = join(root, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 
-for (const file of ["dist/service.js", "dist/service.cjs", "dist/service.d.ts"]) {
+for (const file of ["dist/service.js", "dist/service.cjs", "dist/service.d.ts", "dist/service.d.cts"]) {
   if (!existsSync(join(root, file))) fail(`${file} is missing`);
 }
+
+// A CommonJS consumer under node16 resolution reads a .d.ts as ESM, so each condition names its own.
+const service = pkg.exports?.["./service"];
+if (service?.import?.types !== "./dist/service.d.ts") fail(`exports["./service"].import.types is not ./dist/service.d.ts`);
+if (service?.require?.types !== "./dist/service.d.cts") fail(`exports["./service"].require.types is not ./dist/service.d.cts`);
 
 if (Object.keys(pkg.dependencies ?? {}).length > 0) {
   fail(`package.json has runtime dependencies: ${Object.keys(pkg.dependencies).join(", ")}`);

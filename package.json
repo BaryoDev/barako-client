@@ -33,9 +33,14 @@
       "require": "./dist/index.cjs"
     },
     "./service": {
-      "types": "./dist/service.d.ts",
-      "import": "./dist/service.js",
-      "require": "./dist/service.cjs"
+      "import": {
+        "types": "./dist/service.d.ts",
+        "default": "./dist/service.js"
+      },
+      "require": {
+        "types": "./dist/service.d.cts",
+        "default": "./dist/service.cjs"
+      }
     }
   },
   "files": [
