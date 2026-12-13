@@ -28,8 +28,11 @@ export class SeenMessages {
   private readonly clock: () => number;
   /** Every id held. null while it is being handled, the expiry time once finished. */
   private readonly ids = new Map<string, number | null>();
-  /** Finished ids, oldest first. Map order is insertion order, so expiry reads from the front. */
+  /** Finished ids in order of expiry, earliest first. Map order is insertion order, so expiry reads
+   *  from the front. */
   private readonly finished = new Map<string, number>();
+  /** The expiry of the last id in `finished`. Only read while `finished` is not empty. */
+  private tail = -Infinity;
 
   constructor(options: SeenMessagesOptions) {
     const { retentionMs, maxEntries = 100_000, now = Date.now } = options;
@@ -60,7 +63,16 @@ export class SeenMessages {
     if (this.ids.get(id) !== null) return; // unknown, or finished already
     const expires = this.clock() + this.retentionMs;
     this.ids.set(id, expires);
-    this.finished.set(id, expires);
+    if (this.finished.size > 0 && expires < this.tail) {
+      // The clock went back, so this id expires before one that finished earlier. Queue by expiry,
+      // not by the order of completion, or the earlier one would hide this one's expiry.
+      const queue = [...this.finished, [id, expires] as [string, number]].sort((a, b) => a[1] - b[1]);
+      this.finished.clear();
+      for (const [key, until] of queue) this.finished.set(key, until);
+    } else {
+      this.finished.set(id, expires);
+      this.tail = expires;
+    }
   }
 
   /** The handler failed. The id goes, so the delivery barakoCMS retries is handled again. */

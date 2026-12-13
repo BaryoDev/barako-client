@@ -540,6 +540,22 @@ describe("SeenMessages", () => {
     expect(seen.count).toBe(1);
   });
 
+  it("the seen store expires an id on its own time when the clock went back between two completions", () => {
+    const clock = { now: 2000 };
+    const seen = new SeenMessages({ retentionMs: 1000, now: () => clock.now });
+    seen.tryBegin("a");
+    seen.complete("a"); // expires at 3000
+    clock.now = 1000;
+    seen.tryBegin("b");
+    seen.complete("b"); // expires at 2000
+
+    clock.now = 2000;
+    expect(seen.tryBegin("b")).toBe("started");
+    expect(seen.tryBegin("a")).toBe("seen");
+    clock.now = 3000;
+    expect(seen.tryBegin("a")).toBe("started");
+  });
+
   it("the seen store drops the oldest finished id at the cap and refuses when full of in flight ids", () => {
     const { seen } = store({ maxEntries: 3 });
     for (const id of ["a", "b", "c"]) {
