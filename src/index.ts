@@ -20,7 +20,15 @@ export type { ContentTypesResource } from "./resources/content-types";
 export type { ConfigResource } from "./resources/config";
 export type { BlocksResource } from "./resources/blocks";
 export type { PagesResource } from "./resources/pages";
-export type { PublicResource, PublicListQuery } from "./resources/public";
+export type {
+  PublicResource,
+  PublicListQuery,
+  PublicFilter,
+  PublicFilterOp,
+  PublicFilterValue,
+  PublicSort,
+  PublicBySlugOptions,
+} from "./resources/public";
 
 export {
   base64UrlToBuffer,
