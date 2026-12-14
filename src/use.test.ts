@@ -63,7 +63,8 @@ describe("client.use", () => {
     const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: mockFetch([{}]) });
 
     // @ts-expect-error a slice's methods are a compile error until the slice is used
-    void cms.api.widgets;
+    const early = () => cms.api.widgets;
+    expect(early).toThrow(TypeError); // and at run time there is no api yet
 
     const typed = cms.use(widgetsSlice);
     expect(typed).toBe(cms);
@@ -163,22 +164,31 @@ describe("client.use", () => {
     const failed = await cms.api.widgets.create({ name: "x" }).catch((e: unknown) => e);
     expect(failed).toBeInstanceOf(BarakoError);
     expect(failed).toMatchObject({ status: 500, message: "boom" });
-    // the key is in the Authorization header only, never in what an error carries
-    for (const e of [notFound, failed] as BarakoError[]) {
-      expect(e.message).not.toContain(KEY);
-      expect(JSON.stringify({ message: e.message, body: e.body })).not.toContain(KEY);
-    }
   });
 
-  it("A_network_failure_in_a_slice_call_is_a_BarakoError_without_the_key", async () => {
-    const failing = (async () => {
-      throw new TypeError(`fetch failed for ${BASE}/api/widgets`);
+  it("A_slice_error_is_the_error_the_base_client_throws_for_the_same_answer", async () => {
+    // A server that quotes the request's Authorization header back, in an HTTP error and in a
+    // network error text. The client does not redact either for any call, so a slice call must give
+    // exactly what a hand-written call gives: the same class, status, message and body.
+    const echo = (async (_url: string, init: RequestInit) => {
+      const auth = (init.headers as Record<string, string>).Authorization;
+      return new Response(JSON.stringify({ message: `denied for ${auth}`, seen: auth }), { status: 403 });
     }) as unknown as typeof fetch;
-    const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: failing }).use(widgetsSlice);
-    const e = await cms.api.widgets.get("w1").catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(BarakoError);
-    expect(e).toMatchObject({ code: "network" });
-    expect((e as BarakoError).message).not.toContain(KEY);
+    const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: echo }).use(widgetsSlice);
+    const base = await cms.contents.list().catch((e: unknown) => e);
+    const slice = await cms.api.widgets.list().catch((e: unknown) => e);
+    expect(slice).toBeInstanceOf(BarakoError);
+    expect(slice).toMatchObject({ status: 403, message: (base as BarakoError).message, body: (base as BarakoError).body });
+    expect((slice as BarakoError).message).toBe(`denied for Bearer ${KEY}`);
+
+    const broken = (async (_url: string, init: RequestInit) => {
+      throw new TypeError(`connect failed with ${(init.headers as Record<string, string>).Authorization}`);
+    }) as unknown as typeof fetch;
+    const net = createClient({ baseUrl: BASE, apiKey: KEY, fetch: broken }).use(widgetsSlice);
+    const netBase = await net.contents.list().catch((e: unknown) => e);
+    const netSlice = await net.api.widgets.list().catch((e: unknown) => e);
+    expect(netSlice).toBeInstanceOf(BarakoError);
+    expect(netSlice).toMatchObject({ code: "network", message: (netBase as BarakoError).message });
   });
 
   it("A_slice_that_would_replace_an_existing_member_is_refused_before_any_request", async () => {
@@ -356,7 +366,64 @@ describe("client.use", () => {
     });
   });
 
-  it("a client that never calls use is the client it was", () => {
+  it("a client that refuses the api member is left as it was and the next use fails the same way", () => {
+    const frozen = Object.freeze(createClient({ baseUrl: BASE, apiKey: KEY, fetch: mockFetch([{}]) }));
+    expect(() => frozen.use(widgetsSlice)).toThrow(TypeError);
+    // not a silent success that returns a client with no api
+    expect(() => frozen.use(widgetsSlice)).toThrow(TypeError);
+    expect("api" in frozen).toBe(false);
+  });
+
+  describe("the path a slice may send", () => {
+    const refused = [
+      "@evil.test/x",
+      ".evil.test/x",
+      "//evil.test/x",
+      "api/x",
+      "/x",
+      "/api",
+      "/api/a/../b",
+      "/api/a/./b",
+      "/api/a//b",
+      "/api/a?b=1",
+      "/api/a#b",
+      "/api/a\\b",
+      "/api/a b",
+      "/api/a\tb",
+      "/api/@evil.test/x",
+      "/api/%2e%2e/x",
+      "/api/%2E%2E/x",
+      "/api/a%2fb",
+      "/api/a%5cb",
+      "/api/a%00b",
+      "/api/{a}{b}",
+      "/api/x{a}",
+      "/api/{a b}",
+    ];
+    for (const path of refused) {
+      it(`refuses ${JSON.stringify(path)} before any request`, async () => {
+        const fetchImpl = mockFetch([{ body: {} }]);
+        // a base URL with no path, so ".evil.test/x" would otherwise become cms.test.evil.test
+        const cms = createClient({ baseUrl: "https://cms.test", apiKey: KEY, fetch: fetchImpl });
+        const bad: Slice<{ bad: { go(): Promise<unknown> } }> = {
+          name: "bad",
+          module: null,
+          tags: { bad: (request) => ({ go: () => request({ method: "GET", path, params: { a: "1", b: "2" } }) }) },
+        };
+        await expect(cms.use(bad).api.bad.go()).rejects.toBeInstanceOf(TypeError);
+        expect(fetchImpl.calls).toHaveLength(0);
+      });
+    }
+
+    it("accepts a route under /api/ with whole segment placeholders", async () => {
+      const fetchImpl = mockFetch([{ body: {} }]);
+      const cms = createClient({ baseUrl: "https://cms.test", apiKey: KEY, fetch: fetchImpl }).use(widgetsSlice);
+      await cms.api.widgets.get("w1");
+      expect(fetchImpl.calls[0].url).toBe("https://cms.test/api/widgets/w1");
+    });
+  });
+
+  it("a client that never calls use has the same members plus use", () => {
     const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: mockFetch([{}]) });
     expect(Object.keys(cms).sort()).toEqual(
       ["auth", "blocks", "config", "contentTypes", "contents", "me", "pages", "passkeys", "public", "resources", "use", "users"].sort(),

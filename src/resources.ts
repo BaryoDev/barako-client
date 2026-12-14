@@ -1,4 +1,4 @@
-import { pathSegment } from "./path";
+import { pathSegment, routeProblem } from "./path";
 import { callOpts, type CallOptions } from "./http";
 import type { RequestOptions, Transport } from "./transport";
 
@@ -53,7 +53,6 @@ export interface ResourcesApi {
 
 const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 const METHODS: readonly string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-const PATH_CHARS = /^[A-Za-z0-9._~\-/{}]+$/;
 
 // A verb only ever sends the method it is named for, so "list" cannot be a DELETE.
 const VERB_METHODS: Record<ResourceVerb, readonly ResourceMethod[]> = {
@@ -106,23 +105,9 @@ function fail(label: string, message: string): never {
 }
 
 function checkPath(label: string, path: unknown): string {
-  if (typeof path !== "string") return fail(label, `"path" must be a string.`);
-  if (!path.startsWith("/api/")) return fail(label, `"path" must start with /api/.`);
-  for (const bad of ["?", "#", "..", "//", "\\", "%"]) {
-    if (path.includes(bad)) return fail(label, `"path" must not contain ${JSON.stringify(bad)}.`);
-  }
-  if (/\s/.test(path)) return fail(label, `"path" must not contain whitespace.`);
-  if (!PATH_CHARS.test(path.slice(1))) {
-    return fail(label, `"path" may hold only letters, digits, . _ ~ - / and {id}.`);
-  }
-  const segments = path.split("/").slice(1);
-  for (const seg of segments) {
-    if (seg === "." || seg === "") return fail(label, `"path" must not hold an empty or "." segment.`);
-    if ((seg.includes("{") || seg.includes("}")) && seg !== "{id}") {
-      return fail(label, `"path" may hold no placeholder but {id}, and {id} must be a whole segment.`);
-    }
-  }
-  return path;
+  const problem = routeProblem(path, (seg) => seg === "{id}", "{id}");
+  if (problem) return fail(label, problem);
+  return path as string;
 }
 
 function checkRoute(name: string, verb: ResourceVerb, route: unknown): ResourceRoute {

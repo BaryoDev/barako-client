@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GenerateError, checkPin, generate, methodName, sync, tagFile, tagProperty } from "./generate.mjs";
+import { GenerateError, MARK, checkPin, generate, methodName, sync, tagFile, tagProperty } from "./generate.mjs";
 
 const json = (schema) => ({ content: { "application/json": { schema } } });
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
@@ -311,9 +311,11 @@ test("A_stale_generated_file_is_found_and_removed_but_a_hand_written_one_is_kept
     const generatedTail = readFileSync(join(dir, "widgets.ts"), "utf8");
     writeFileSync(join(dir, "gone.ts"), generatedTail);
     writeFileSync(join(dir, "mine.ts"), "export const mine = 1;\n");
+    // a hand-written file that quotes the mark below its first line is not generated
+    writeFileSync(join(dir, "quotes.ts"), `export const note = 1;\n// ${MARK}\n`);
     assert.deepEqual(sync({ root, config: config(), files, check: true }), ["src/api/gone.ts (stale, no longer generated)"]);
     sync({ root, config: config(), files, check: false });
-    assert.deepEqual(readdirSync(dir).filter((f) => f === "gone.ts" || f === "mine.ts"), ["mine.ts"]);
+    assert.deepEqual(readdirSync(dir).filter((f) => ["gone.ts", "mine.ts", "quotes.ts"].includes(f)).sort(), ["mine.ts", "quotes.ts"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

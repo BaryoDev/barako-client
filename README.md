@@ -252,7 +252,8 @@ await api.connectors.update("billing", { enabled: false }, { signal });
 A call goes through the client's own transport, so the key or token, the tenant header, `timeouts`,
 the per call `signal` and `timeoutMs`, the contract check and the one refresh after a 401 all apply, and
 a failure is a `BarakoError`. A slice cannot set a header or take a credential: it only names the
-method, the path, the query and the body. A call takes its path values first, then the body, then a
+method, the path, the query and the body. The path must start with `/api/`, hold no `?`, `#`, `\`, `%`, `@`, `..`, `//` or
+space, and its only placeholders are whole `{name}` segments, so a slice cannot point a request at another host. A call takes its path values first, then the body, then a
 query object, then `{ signal, timeoutMs }`.
 
 `use` throws, before any request and without changing the client, when the slice is malformed, when

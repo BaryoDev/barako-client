@@ -628,6 +628,13 @@ export function checkPin(documentText, pinText) {
   }
 }
 
+/** True when the first line is the mark, as the generator writes it. A hand-written file that quotes
+ *  the mark further down is not generated and is never listed or removed. */
+export function isGenerated(text) {
+  const first = text.split(/\r?\n/, 1)[0];
+  return first === `// ${MARK}` || first === `<!-- ${MARK} -->`;
+}
+
 /** Writes the files, or with `check` compares them. Returns the paths that differ. */
 export function sync({ root, config, files, check }) {
   const dir = resolve(root, config.out);
@@ -637,7 +644,7 @@ export function sync({ root, config, files, check }) {
   for (const name of existing) {
     if (wanted.has(name)) continue;
     const text = readFileSync(join(dir, name), "utf8");
-    if (text.includes(MARK)) differs.push(`${config.out}/${name} (stale, no longer generated)`);
+    if (isGenerated(text)) differs.push(`${config.out}/${name} (stale, no longer generated)`);
   }
   for (const [name, text] of wanted) {
     const path = join(dir, name);
@@ -646,7 +653,7 @@ export function sync({ root, config, files, check }) {
   if (check || differs.length === 0) return differs;
   mkdirSync(dir, { recursive: true });
   for (const name of existing) {
-    if (!wanted.has(name) && readFileSync(join(dir, name), "utf8").includes(MARK)) rmSync(join(dir, name));
+    if (!wanted.has(name) && isGenerated(readFileSync(join(dir, name), "utf8"))) rmSync(join(dir, name));
   }
   for (const [name, text] of wanted) writeFileSync(join(dir, name), text);
   return differs;

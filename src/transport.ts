@@ -90,6 +90,11 @@ export class Transport {
   }
 
   private async send(opts: RequestOptions): Promise<TextResponse> {
+    // The path is appended to the base URL, so one that does not start with a single "/" could name
+    // another host ("@h/x", ".h/x") or a protocol relative URL. Nothing here sends a credential first.
+    if (typeof opts.path !== "string" || !opts.path.startsWith("/") || opts.path.startsWith("//")) {
+      throw new TypeError(`Refusing to send to the path ${JSON.stringify(opts.path)}, which does not start with a single "/".`);
+    }
     const url = this.baseUrl + opts.path + queryString(opts.query);
     const headers: Record<string, string> = {};
 

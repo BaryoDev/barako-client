@@ -1,5 +1,5 @@
 import { callOpts } from "./http";
-import { pathSegment } from "./path";
+import { pathSegment, routeProblem } from "./path";
 import type { RequestOptions, Transport } from "./transport";
 import type { Slice, SliceRequest, SliceRequestOptions } from "./slice";
 
@@ -38,6 +38,9 @@ export function sliceRequest(transport: Transport): SliceRequest {
 }
 
 function fillPath(template: string, params: SliceRequestOptions["params"]): string {
+  // The template is checked as written, before any value is put in. A value is one encoded segment.
+  const problem = routeProblem(template, (seg) => /^\{[A-Za-z0-9_-]+\}$/.test(seg), "{name}");
+  if (problem) throw new TypeError(`A slice sent the path ${JSON.stringify(template)}. ${problem}`);
   return template.replace(PLACEHOLDER, (_, name: string) => {
     const value = params && Object.prototype.hasOwnProperty.call(params, name) ? params[name] : undefined;
     if (typeof value !== "string" && typeof value !== "number") {
@@ -110,12 +113,16 @@ export function slicer<Client extends object>(client: () => Client, request: Sli
     }
 
     const target = client();
-    if (!api) {
-      api = {};
-      Object.defineProperty(target, "api", { value: api, enumerable: true, writable: false, configurable: false });
+    // `api` is kept only once it is attached, so a client that refuses the property (a frozen one)
+    // is left as it was and the next call tries again.
+    let next = api;
+    if (!next) {
+      next = {};
+      Object.defineProperty(target, "api", { value: next, enumerable: true, writable: false, configurable: false });
+      api = next;
     }
     for (const [tag, methods] of built) {
-      Object.defineProperty(api, tag, { value: methods, enumerable: true, writable: false, configurable: false });
+      Object.defineProperty(next, tag, { value: methods, enumerable: true, writable: false, configurable: false });
     }
     taken.add(slice.name);
     return target as Client & { readonly api: Api };

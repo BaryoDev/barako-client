@@ -60,6 +60,12 @@ The client names methods, because the served operation ids are C# type names tha
 
 Every tag is under the 12,000 line mark in the spec, so shipping the whole core slice does not need to split by tag. The five skipped operations: `GET /api/contents` and `GET /api/workflow-runs` (their `status` query parameter is a schema reference, which the generator does not read yet), `POST /api/auth/facebook/data-deletion` (form encoded), `POST /api/import/spreadsheet` (multipart) and `POST /api/me/switch` (`*/*`).
 
+## Before slice 2 generates more tags
+
+A slice call sends through `Transport.request` with only the method, path, query, body, `signal` and `timeoutMs`. It cannot set `credentialed`, `noRetry` or `redact`, and the hand-written calls set them where a request carries a secret. Slice 2 must not generate the `Auth` tag, or any operation whose body or query carries a password, token, code or secret (`POST /api/auth/login`, `/mfa/verify`, `/magic-link/confirm`, `/refresh`, `GET /api/auth/magic-link/confirm` with its `token` query, and the `ExternalAuth` tag), until a generated call gets the same credentialed, no retry and redaction handling as the hand-written auth calls in `src/resources/auth.ts`. Either those operations stay skipped and are listed in the report, or `SliceRequestOptions` gains flags the config sets per operation and `sliceRequest` maps to `credentialed`, `noRetry` and `redact`. That work is slice 2's, and `Auth` stays out of `tags` until it is done.
+
+Every request path a slice sends is checked by `routeProblem` in `src/path.ts`, the check `resources` uses: it must start with `/api/`, so the two `/ofrep/v1/...` routes of `FeatureFlags` are refused at call time. Slice 2 skips them or widens the check on purpose. `Transport.send` also refuses any path that does not start with a single `/`.
+
 ## Changing the pin by hand
 
 1. Download the file from core at the commit to pin: `gh api -H "Accept: application/vnd.github.raw" "repos/BaryoDev/barakoCMS/contents/openapi/baseline.json?ref=<commit>" > openapi/core.json`
