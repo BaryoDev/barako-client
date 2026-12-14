@@ -296,6 +296,28 @@ function skipReason(entry) {
   return undefined;
 }
 
+// A property or parameter with a name like this carries a secret. A request that sends one is marked
+// `credentialed`, so the base client refuses it over plain http to a host that is not loopback, as it
+// does for the hand-written calls that send a password or a code. Names only ever make it stricter.
+const SECRET_NAME = /secret|password|passcode|token|credential|api[-_]?key/i;
+
+/** True when a request schema, or any schema it reaches, has a property whose name looks secret. */
+function holdsSecret(schema, schemas, seen) {
+  if (!schema || typeof schema !== "object") return false;
+  if (schema.$ref) {
+    const key = refName(schema.$ref);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return holdsSecret(schemas[key], schemas, seen);
+  }
+  for (const group of [schema.allOf, schema.oneOf, schema.anyOf]) {
+    if (Array.isArray(group) && group.some((s) => holdsSecret(s, schemas, seen))) return true;
+  }
+  if (schema.items && holdsSecret(schema.items, schemas, seen)) return true;
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object" && holdsSecret(schema.additionalProperties, schemas, seen)) return true;
+  return Object.entries(schema.properties ?? {}).some(([name, prop]) => SECRET_NAME.test(name) || holdsSecret(prop, schemas, seen));
+}
+
 /** Reads one sendable operation into what the emitter needs. */
 function plan(entry, types) {
   const { method, path, op } = entry;
@@ -321,9 +343,11 @@ function plan(entry, types) {
   }
 
   let body;
+  let credentialed = queryParams.some((q) => SECRET_NAME.test(q.name));
   if (op.requestBody) {
     const json = jsonOf(op.requestBody.content);
     body = { type: types.type(json.schema ?? {}, "write"), required: op.requestBody.required === true };
+    if (holdsSecret(json.schema, types.schemas, new Set())) credentialed = true;
   }
 
   const returns = [];
@@ -343,7 +367,7 @@ function plan(entry, types) {
     returns.push("unknown");
   }
   const result = [...new Set(returns)];
-  return { pathParams, queryParams, body, returns: result.includes("unknown") ? "unknown" : result.join(" | "), untyped };
+  return { pathParams, queryParams, body, credentialed, returns: result.includes("unknown") ? "unknown" : result.join(" | "), untyped };
 }
 
 // --- the generator ---------------------------------------------------------
@@ -523,6 +547,7 @@ function tagSource(tag, methods) {
     }
     if (m.queryParams.length > 0) fields.push("query");
     if (m.body) fields.push("body");
+    if (m.credentialed) fields.push("credentialed: true");
     fields.push("opts");
     const names = args.map((a) => a.split(/\??:/)[0]);
     impls.push(`    ${m.name}: (${names.join(", ")}) => request({ ${fields.join(", ")} }),`);
@@ -640,7 +665,8 @@ export function sync({ root, config, files, check }) {
   const dir = resolve(root, config.out);
   const wanted = new Map([...files].map(([name, text]) => [name, text]));
   const differs = [];
-  const existing = existsSync(dir) ? readdirSync(dir) : [];
+  // Only files are looked at: a folder in the output directory (a hand-written `__tests__`) is left alone.
+  const existing = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name) : [];
   for (const name of existing) {
     if (wanted.has(name)) continue;
     const text = readFileSync(join(dir, name), "utf8");

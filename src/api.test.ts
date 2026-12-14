@@ -65,6 +65,24 @@ describe("the generated Connectors tag", () => {
     expect(fromDocument.length).toBeGreaterThan(0);
   });
 
+  it("a write that can carry a secret is refused over plain http, and a read is not", async () => {
+    const fetchImpl = recorder();
+    const api = createClient({ baseUrl: "http://cms.example.test", fetch: fetchImpl }).use(coreApi).api.connectors;
+    const save = { name: "Billing", secrets: { key: "value" }, inbound: { secret: "s" } };
+    await expect(api.create(save)).rejects.toThrow(/plain http/);
+    await expect(api.update("billing", save)).rejects.toThrow(/plain http/);
+    expect(fetchImpl.calls).toHaveLength(0);
+    // the reads, and the calls with no body, are not marked, so they behave as before
+    await api.list();
+    await api.get("billing");
+    await api.restore("billing");
+    expect(fetchImpl.calls).toHaveLength(3);
+
+    const secure = recorder();
+    await createClient({ baseUrl: "https://cms.example.test", fetch: secure }).use(coreApi).api.connectors.create(save);
+    expect(secure.calls).toHaveLength(1);
+  });
+
   it("the slice names itself core and carries no module", () => {
     expect(coreApi.name).toBe("core");
     expect(coreApi.module).toBeNull();

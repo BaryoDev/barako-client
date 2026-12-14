@@ -36,9 +36,9 @@ export interface ConnectorsMethods {
 export function connectorsTag(request: SliceRequest): ConnectorsMethods {
   return {
     list: (query, opts) => request({ method: "GET", path: "/api/connectors", query, opts }),
-    create: (body, opts) => request({ method: "POST", path: "/api/connectors", body, opts }),
+    create: (body, opts) => request({ method: "POST", path: "/api/connectors", body, credentialed: true, opts }),
     get: (slug, opts) => request({ method: "GET", path: "/api/connectors/{slug}", params: { slug }, opts }),
-    update: (slug, body, opts) => request({ method: "PUT", path: "/api/connectors/{slug}", params: { slug }, body, opts }),
+    update: (slug, body, opts) => request({ method: "PUT", path: "/api/connectors/{slug}", params: { slug }, body, credentialed: true, opts }),
     remove: (slug, opts) => request({ method: "DELETE", path: "/api/connectors/{slug}", params: { slug }, opts }),
     erase: (slug, opts) => request({ method: "DELETE", path: "/api/connectors/{slug}/erase", params: { slug }, opts }),
     restore: (slug, opts) => request({ method: "POST", path: "/api/connectors/{slug}/restore", params: { slug }, opts }),

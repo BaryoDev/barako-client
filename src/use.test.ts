@@ -423,6 +423,65 @@ describe("client.use", () => {
     });
   });
 
+  describe("a request that carries a secret", () => {
+    const secretSlice: Slice<{ keys: { plain(): Promise<unknown>; secret(): Promise<unknown> } }> = {
+      name: "keys",
+      module: null,
+      tags: {
+        keys: (request) => ({
+          plain: () => request({ method: "GET", path: "/api/keys" }),
+          secret: () => request({ method: "POST", path: "/api/keys", body: { secret: "s" }, credentialed: true }),
+        }),
+      },
+    };
+
+    it("is refused over plain http to a host that is not loopback, before any request", async () => {
+      const fetchImpl = mockFetch([{ body: {} }]);
+      const cms = createClient({ baseUrl: "http://cms.example.test", fetch: fetchImpl }).use(secretSlice);
+      await expect(cms.api.keys.secret()).rejects.toThrow(/plain http/);
+      expect(fetchImpl.calls).toHaveLength(0);
+      // a request that carries no secret and no credential still goes out
+      await cms.api.keys.plain();
+      expect(fetchImpl.calls).toHaveLength(1);
+    });
+
+    it("goes out over https, over loopback http and when allowInsecureHttp is set", async () => {
+      for (const config of [
+        { baseUrl: "https://cms.example.test" },
+        { baseUrl: "http://localhost:5000" },
+        { baseUrl: "http://cms.example.test", allowInsecureHttp: true },
+      ]) {
+        const fetchImpl = mockFetch([{ body: {} }]);
+        const cms = createClient({ ...config, fetch: fetchImpl }).use(secretSlice);
+        await cms.api.keys.secret();
+        expect(fetchImpl.calls).toHaveLength(1);
+      }
+    });
+  });
+
+  it("a tag factory that calls use is refused, and the outer slice leaves nothing behind", () => {
+    const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: mockFetch([{}]) });
+    const inner: Slice<{ widgets: Widgets }> = { name: "inner", module: null, tags: { widgets: widgetsTag } };
+    const outer: Slice<{ alpha: Widgets; widgets: Widgets }> = {
+      name: "outer",
+      module: null,
+      tags: {
+        alpha: (request) => {
+          cms.use(inner);
+          return widgetsTag(request);
+        },
+        widgets: widgetsTag,
+      },
+    };
+    expect(() => cms.use(outer)).toThrow(/a tag factory called client\.use/);
+    // nothing of either slice was added, so both can be used afterwards
+    expect("api" in cms).toBe(false);
+    const calm: Slice<{ alpha: Widgets; widgets: Widgets }> = { ...outer, tags: { alpha: widgetsTag, widgets: widgetsTag } };
+    expect(Object.keys(cms.use(calm).api).sort()).toEqual(["alpha", "widgets"]);
+    // and the guard is released: a later slice is accepted
+    expect(() => cms.use({ name: "later", module: null, tags: { gizmos: widgetsTag } })).not.toThrow();
+  });
+
   it("a client that never calls use has the same members plus use", () => {
     const cms = createClient({ baseUrl: BASE, apiKey: KEY, fetch: mockFetch([{}]) });
     expect(Object.keys(cms).sort()).toEqual(

@@ -3,7 +3,7 @@
 // Run: node --test scripts/test-generate.mjs   (npm test runs it)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -311,11 +311,14 @@ test("A_stale_generated_file_is_found_and_removed_but_a_hand_written_one_is_kept
     const generatedTail = readFileSync(join(dir, "widgets.ts"), "utf8");
     writeFileSync(join(dir, "gone.ts"), generatedTail);
     writeFileSync(join(dir, "mine.ts"), "export const mine = 1;\n");
+    // a folder, such as a hand-written __tests__, is neither read nor removed
+    mkdirSync(join(dir, "__tests__"));
+    writeFileSync(join(dir, "__tests__", "a.test.ts"), "export {};\n");
     // a hand-written file that quotes the mark below its first line is not generated
     writeFileSync(join(dir, "quotes.ts"), `export const note = 1;\n// ${MARK}\n`);
     assert.deepEqual(sync({ root, config: config(), files, check: true }), ["src/api/gone.ts (stale, no longer generated)"]);
     sync({ root, config: config(), files, check: false });
-    assert.deepEqual(readdirSync(dir).filter((f) => ["gone.ts", "mine.ts", "quotes.ts"].includes(f)).sort(), ["mine.ts", "quotes.ts"]);
+    assert.deepEqual(readdirSync(dir).filter((f) => ["gone.ts", "mine.ts", "quotes.ts", "__tests__"].includes(f)).sort(), ["__tests__", "mine.ts", "quotes.ts"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -343,4 +346,49 @@ test("The_committed_files_are_what_the_generator_writes", () => {
   checkPin(readFileSync(join(root, cfg.input), "utf8"), readFileSync(join(root, cfg.pin), "utf8"));
   const { files } = generate({ doc, config: cfg, overrides });
   assert.deepEqual(sync({ root, config: cfg, files, check: true }), []);
+});
+
+test("A_request_that_sends_a_secret_is_marked_credentialed", () => {
+  const doc = document({
+    "/api/widgets/keys": {
+      post: {
+        tags: ["Widgets"],
+        requestBody: { required: true, ...json(ref("SaveKey")) },
+        responses: { 200: { description: "Success", ...json(ref("Widget")) } },
+      },
+      put: {
+        tags: ["Widgets"],
+        requestBody: { required: true, ...json(ref("SaveWidget")) },
+        responses: { 200: { description: "Success", ...json(ref("Widget")) } },
+      },
+    },
+    "/api/widgets/loop": {
+      post: {
+        tags: ["Widgets"],
+        requestBody: { required: true, ...json(ref("Loop")) },
+        responses: { 204: { description: "No Content" } },
+      },
+    },
+    "/api/widgets/confirm": {
+      get: {
+        tags: ["Widgets"],
+        parameters: [{ in: "query", name: "token", schema: { type: "string" } }],
+        responses: { 204: { description: "No Content" } },
+      },
+    },
+  });
+  // a secret three levels down, through a reference and an array
+  doc.components.schemas.SaveKey = { type: "object", properties: { label: { type: "string" }, parts: { type: "array", items: ref("KeyPart") } } };
+  doc.components.schemas.KeyPart = { type: "object", properties: { inner: ref("KeyInner") } };
+  doc.components.schemas.KeyInner = { type: "object", properties: { apiKey: { type: "string" } } };
+  // a schema that refers to itself must not loop
+  doc.components.schemas.Loop = { type: "object", properties: { next: ref("Loop"), name: { type: "string" } } };
+  const source = tagFileOf(run(doc));
+  assert.match(source, /request\(\{ method: "POST", path: "\/api\/widgets\/keys", body, credentialed: true, opts \}\)/);
+  assert.match(source, /request\(\{ method: "GET", path: "\/api\/widgets\/confirm", query, credentialed: true, opts \}\)/);
+  // no secret in the body, in a read, or in a self referring schema: not marked
+  assert.match(source, /request\(\{ method: "PUT", path: "\/api\/widgets\/keys", body, opts \}\)/);
+  assert.match(source, /request\(\{ method: "POST", path: "\/api\/widgets\/loop", body, opts \}\)/);
+  assert.match(source, /list: \(query, opts\) => request\(\{ method: "GET", path: "\/api\/widgets", query, opts \}\)/);
+  assert.match(source, /get: \(id, opts\) => request\(\{ method: "GET", path: "\/api\/widgets\/\{id\}", params: \{ id \}, opts \}\)/);
 });

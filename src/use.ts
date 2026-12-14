@@ -32,6 +32,7 @@ export function sliceRequest(transport: Transport): SliceRequest {
       path,
       query,
       body: request.body,
+      ...(request.credentialed === true ? { credentialed: true } : {}),
       ...callOpts(request.opts),
     });
   };
@@ -93,8 +94,21 @@ function checkSlice(slice: unknown): string[] {
 export function slicer<Client extends object>(client: () => Client, request: SliceRequest) {
   const taken = new Set<string>();
   let api: Record<string, object> | undefined;
+  let registering = false;
 
   return function use<Api extends object>(slice: Slice<Api>): Client & { readonly api: Api } {
+    // A tag factory runs while the checks below are already done. A nested `use` could add a tag
+    // those checks have not seen, so it is refused and the outer call stays all or nothing.
+    if (registering) throw new Error("client.use: a tag factory called client.use, and a slice cannot add another slice while it is being added.");
+    registering = true;
+    try {
+      return register(slice);
+    } finally {
+      registering = false;
+    }
+  };
+
+  function register<Api extends object>(slice: Slice<Api>): Client & { readonly api: Api } {
     const tags = checkSlice(slice);
     if (taken.has(slice.name)) throw new Error(`client.use: the slice ${slice.name} is already in use on this client.`);
     for (const tag of tags) {
@@ -126,5 +140,5 @@ export function slicer<Client extends object>(client: () => Client, request: Sli
     }
     taken.add(slice.name);
     return target as Client & { readonly api: Api };
-  };
+  }
 }

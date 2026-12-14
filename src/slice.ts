@@ -13,6 +13,10 @@ export interface SliceRequestOptions {
   query?: object;
   /** A JSON body. */
   body?: unknown;
+  /** True when the request carries a secret (a password, a token, a stored credential). The client
+   *  then refuses it over plain http to a host that is not loopback, unless `allowInsecureHttp` is
+   *  set, and does not follow a redirect. It only ever makes a request stricter. */
+  credentialed?: boolean;
   /** The caller's `signal` and `timeoutMs`. */
   opts?: CallOptions;
 }
