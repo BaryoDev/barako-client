@@ -9,6 +9,8 @@ import {
 import { createContractMonitor, type ContractMismatch } from "./contract";
 import { plainHttpGuard, resolveTimeouts, type HttpLimits, type Timeouts } from "./http";
 import { Transport } from "./transport";
+import type { Slice } from "./slice";
+import { sliceRequest, slicer } from "./use";
 import { resourcesApi, type ResourceDefinition, type ResourcesApi } from "./resources";
 import { authResource, type AuthResource } from "./resources/auth";
 import { passkeysResource, type PasskeysResource } from "./resources/passkeys";
@@ -75,6 +77,15 @@ export interface BarakoClient {
   resources: ResourcesApi;
   /** Export, plan and apply the tenant's configuration as one document. */
   config: ConfigResource;
+  /**
+   * Add a slice: typed methods for routes this client does not carry, one member of `client.api` for
+   * each tag. It changes this client and returns it, typed with the slice's methods, so
+   * `client.use(slice).api.tag.method()` and a separate `client.use(slice)` both work. Every call
+   * goes through this client's own transport, so auth, the tenant header, timeouts, `signal` and the
+   * contract check apply. A slice that is malformed, was used on this client before, or would replace
+   * a member of `client.api` throws here, before any request, and changes nothing.
+   */
+  use<Api extends object>(slice: Slice<Api>): this & { readonly api: Api };
 }
 
 /** True when the URL parses and carries a user or password. A relative URL has neither. */
@@ -147,7 +158,9 @@ export function createClient(config: ClientConfig): BarakoClient {
   const transport = new Transport(config.baseUrl, auth, fetchImpl, limits, guard);
   const resources = resourcesApi(transport, config.resources);
 
-  return {
+  // `use` returns the client it was called on, so it reads the object built below.
+  const use = slicer(() => client, sliceRequest(transport));
+  const client: BarakoClient = {
     auth: authResource(transport, store),
     passkeys: passkeysResource(transport, store),
     users: usersResource(transport),
@@ -159,5 +172,7 @@ export function createClient(config: ClientConfig): BarakoClient {
     public: publicResource(transport, config.baseUrl),
     resources,
     config: configResource(transport),
+    use: use as BarakoClient["use"],
   };
+  return client;
 }

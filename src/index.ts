@@ -7,6 +7,7 @@ export type { BarakoErrorCode } from "./errors";
 export { SUPPORTED_CONTRACT } from "./contract";
 export type { ContractMismatch, ContractSurface } from "./contract";
 export type { CallOptions, Timeouts } from "./http";
+export type { Slice, SliceRequest, SliceRequestOptions } from "./slice";
 
 export { memoryStore, browserStore, tenantOfToken } from "./auth";
 export type { TokenStore, Authenticator } from "./auth";
