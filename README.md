@@ -236,6 +236,35 @@ also carries `etag` when the server sends one. `update` takes an optional `merge
 callers such as the `barako` CLI: the row keeps its fields under `data`, so a change is merged into it.
 The client itself does not read it. The built in `contents` update sets it.
 
+### Slices
+
+`cms.use(slice)` adds typed methods for routes the client does not carry itself. Each tag of the
+slice becomes one member of `cms.api`, so a slice can never replace `auth`, `contents` or any other
+member the client has. The members are not in the type until `use` is called, and `use` returns the
+same client typed with them:
+
+```ts
+const api = cms.use(slice).api;      // or: cms.use(slice); then use the returned client
+await api.connectors.list({ page: 1 });
+await api.connectors.update("billing", { enabled: false }, { signal });
+```
+
+A call goes through the client's own transport, so the key or token, the tenant header, `timeouts`,
+the per call `signal` and `timeoutMs`, the contract check and the one refresh after a 401 all apply, and
+a failure is a `BarakoError`. A slice cannot set a header or take a credential: it only names the
+method, the path, the query and the body. The path must start with `/api/`, hold no `?`, `#`, `\`, `%`, `@`, `..`, `//` or
+space, and its only placeholders are whole `{name}` segments, so a slice cannot point a request at another host. A call takes its path values first, then the body, then a
+query object, then `{ signal, timeoutMs }`.
+
+`use` throws, before any request and without changing the client, when the slice is malformed, when
+a slice of the same name was used on this client already, or when a tag would replace a member of
+`cms.api` that another slice added. A client never shares slices with another client.
+
+A slice is an object with a `name`, a `module` (a string, or `null` for core) and one function per tag
+that takes `request` and returns the methods. The generator in `scripts/generate.mjs` writes them
+from an OpenAPI document with no runtime dependency, and `docs/generator.md` says how. The slice for
+core's own routes is not exported from the package yet.
+
 ### Public delivery
 
 For a website frontend you don't need auth at all, just a base URL (and a `tenant` for a multi-tenant

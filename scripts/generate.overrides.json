@@ -1,0 +1,11 @@
+{
+  "DELETE /api/connectors/{slug}/erase": "erase",
+  "DELETE /api/contents/{id}/erase": "erase",
+  "DELETE /api/queries/{slug}/erase": "erase",
+  "DELETE /api/requests/{slug}/erase": "erase",
+  "DELETE /api/roles/{id}/erase": "erase",
+  "DELETE /api/user-groups/{id}/erase": "erase",
+  "DELETE /api/users/{id}/sessions": "removeAllForUser",
+  "GET /api/public/{type}": "list",
+  "DELETE /api/users/{userId}/passkeys": "removeAll"
+}

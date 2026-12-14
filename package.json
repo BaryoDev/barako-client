@@ -50,7 +50,9 @@
   "scripts": {
     "build:lib": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsup",
     "build": "npm run build:lib && npm run build -w cli",
-    "test": "vitest run src && npm test -w cli",
+    "test": "node --test scripts/test-generate.mjs && vitest run src && npm test -w cli",
+    "generate": "node scripts/generate.mjs",
+    "generate:check": "node scripts/generate.mjs --check",
     "test:int": "npm run build && vitest run --config cli/vitest.int.config.ts",
     "typecheck": "tsc --noEmit && npm run typecheck -w cli",
     "prepublishOnly": "npm run build:lib"
